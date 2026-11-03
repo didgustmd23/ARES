@@ -22,6 +22,7 @@ EXPECTED_TASKS = {
     "ARES-H1-Walk-Symmetric-Scratch-v0": "flat_env_cfg:AresH1WalkV39EnvCfg",
     "ARES-H1-Walk-Stance-Rhythm-v0": "experimental_env_cfg:AresH1WalkStanceRhythmEnvCfg",
     "ARES-H1-Walk-Heading-Hold-v0": "experimental_env_cfg:AresH1WalkHeadingHoldEnvCfg",
+    "ARES-H1-Walk-Speed-Range-v0": "experimental_env_cfg:AresH1WalkSpeedRangeEnvCfg",
     "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
     "ARES-H1-Walk-Flat-v0": "flat_env_cfg:AresH1WalkFlatEnvCfg",
     "ARES-H1-Walk-Straight-v0": "flat_env_cfg:AresH1WalkStraightEnvCfg",
@@ -42,8 +43,8 @@ ONE_SIDED_KNEE_REWARDS = (
 
 
 # 보상·관측에 필요한 최소 상태만 가진 CPU 환경을 만들어 GPU/시뮬레이터 없이 검증한다.
-def make_env(cfg):
-    command = torch.tensor([[0.8, 0.0, 0.0]])
+def make_env(cfg, speed=0.8):
+    command = torch.tensor([[speed, 0.0, 0.0]])
     return SimpleNamespace(
         cfg=cfg, device="cpu", step_dt=0.02,
         episode_length_buf=torch.zeros(1, dtype=torch.long),
@@ -120,6 +121,69 @@ class H1ConfigIsolationTests(unittest.TestCase):
         # 보상과 위상 배율은 v39와 같아야 한다.
         self.assertEqual(v41.reference_phase_rate, v39.reference_phase_rate)
         self.assertEqual(v41.rewards.to_dict(), v39.rewards.to_dict())
+
+    # v42는 v41에서 전진 속도 범위와 리듬 지수만 바꾸고, v41에는 영향을 주지 않아야 한다.
+    def test_v42_speed_range_config(self):
+        v42 = experiments.AresH1WalkSpeedRangeEnvCfg()
+        v41 = experiments.AresH1WalkHeadingHoldEnvCfg()
+        self.assertEqual(v42.commands.base_velocity.ranges.lin_vel_x, (0.6, 1.0))
+        self.assertEqual(v42.reference_speed_exponent, 0.5)
+        self.assertEqual(v41.commands.base_velocity.ranges.lin_vel_x, (0.8, 0.8))
+        self.assertIsNone(v41.reference_speed_exponent)
+        self.assertIsNone(baseline.AresH1WalkV39EnvCfg().reference_speed_exponent)
+        self.assertEqual(v42.rewards.to_dict(), v41.rewards.to_dict())
+        self.assertEqual(v42.reference_phase_rate, v41.reference_phase_rate)
+        self.assertEqual(v42.reference_motion_path, v41.reference_motion_path)
+        self.assertEqual(v42.commands.base_velocity.ranges.ang_vel_z, (-0.08, 0.08))
+        self.assertEqual(v42.commands.base_velocity.ranges.lin_vel_y, v41.commands.base_velocity.ranges.lin_vel_y)
+
+    # 위상 진행: 기존 환경은 속도에 정비례, v42는 √(속도/0.8)배이고, 0.8 m/s에서는 둘이 같아야 한다.
+    def test_speed_factor_phase(self):
+        phase = lambda env: get_reference_motion(env).phase_cache["cpu"]["phase"].item()
+        expected = {
+            (0.6, False): 18.4 * 0.75, (0.6, True): 18.4 * 0.75 ** 0.5,
+            (0.8, False): 18.4, (0.8, True): 18.4,
+            (1.0, False): 18.4 * 1.25, (1.0, True): 18.4 * 1.25 ** 0.5,
+        }
+        for (speed, v42), value in expected.items():
+            cfg = experiments.AresH1WalkSpeedRangeEnvCfg() if v42 else experiments.AresH1WalkHeadingHoldEnvCfg()
+            env = make_env(cfg, speed)
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+            env.episode_length_buf += 10
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+            self.assertAlmostEqual(phase(env), value, places=3)
+
+    # 관절 속도 목표: v42는 참조 속도 × 위상 배율 × k, 기존 환경은 k를 곱하지 않는다.
+    def test_speed_factor_velocity_target(self):
+        for v42, speed in ((True, 0.6), (True, 1.0), (False, 0.6)):
+            cfg = experiments.AresH1WalkSpeedRangeEnvCfg() if v42 else experiments.AresH1WalkHeadingHoldEnvCfg()
+            env = make_env(cfg, speed)
+            reference = get_reference_motion(env).tensor("leg_velocities", "cpu")
+            k = (speed / 0.8) ** 0.5 if v42 else 1.0
+            joint_vel = (reference[0] * cfg.reference_phase_rate * k).unsqueeze(0)
+            env.scene = {"robot": SimpleNamespace(data=SimpleNamespace(joint_vel=joint_vel))}
+            asset = SimpleNamespace(name="robot", joint_ids=list(range(joint_vel.shape[1])))
+            reward = baseline.ref_leg_velocity_reward(env, "base_velocity", asset, std=1.0).item()
+            self.assertAlmostEqual(reward, 1.0, places=5)
+
+    # 지지 시간 합 목표: v42는 0.60 / k, 기존 환경은 속도와 관계없이 0.60이다.
+    def test_speed_factor_stance_target(self):
+        sensor = SimpleNamespace(name="contact_forces", body_ids=[0, 1])
+        params = {"target_stance_sum": 0.60, "stance_sum_std": 0.10}
+        for v42, speed in ((True, 0.6), (True, 1.0), (False, 1.0)):
+            cfg = experiments.AresH1WalkSpeedRangeEnvCfg() if v42 else experiments.AresH1WalkHeadingHoldEnvCfg()
+            env = make_env(cfg, speed)
+            data = SimpleNamespace(
+                current_contact_time=SimpleNamespace(torch=torch.zeros(1, 2)),
+                last_contact_time=SimpleNamespace(torch=torch.zeros(1, 2)),
+            )
+            env.scene = SimpleNamespace(sensors={"contact_forces": SimpleNamespace(data=data)})
+            baseline.stance_time_balance_reward(env, "base_velocity", sensor, **params)
+            env._ares_stance_time_state["valid"].fill_(True)
+            half = 0.30 / ((speed / 0.8) ** 0.5 if v42 else 1.0)
+            env._ares_stance_time_state["duration"].copy_(torch.tensor([[half, half]]))
+            reward = baseline.stance_time_balance_reward(env, "base_velocity", sensor, **params).item()
+            self.assertAlmostEqual(reward, 1.0, places=5)
 
     # v39·v34 설정을 만들거나 바꿔도 v19 기준 보상 집합은 바뀌지 않아야 한다.
     def test_derived_configs_do_not_change_v19(self):

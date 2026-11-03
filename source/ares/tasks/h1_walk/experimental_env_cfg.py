@@ -1,4 +1,4 @@
-"""비교용으로 보존하는 이전 기준선 v34 환경. 새 실험 환경도 이 파일에 추가한다."""
+"""v39 이후 실험 환경(v41 방향 유지, 현재 기준선 v42 속도 범위)과 비교용 v34 환경. 새 실험 환경도 이 파일에 추가한다."""
 
 from isaaclab.utils import configclass
 
@@ -27,3 +27,16 @@ class AresH1WalkHeadingHoldEnvCfg(AresH1WalkV39EnvCfg):
         self.commands.base_velocity.ranges.heading = (0.0, 0.0)
         # 회전 명령 = 0.5 × 방향 오차를 ±0.08로 자른다. 직진 대칭 보상 조건(|회전 명령| ≤ 0.1)이 계속 켜져 있도록 0.1보다 작게 둔다.
         self.commands.base_velocity.ranges.ang_vel_z = (-0.08, 0.08)
+
+
+# v42 속도 범위 실험이다. v41 설정에서 전진 속도를 0.6~1.0 m/s로 넓히고 리듬 규칙 C(지수 0.5)를 적용한다.
+@configclass
+class AresH1WalkSpeedRangeEnvCfg(AresH1WalkHeadingHoldEnvCfg):
+    """0.6~1.0 m/s 전진. 참조 위상·관절 속도 목표는 k배, 지지 시간 합 목표는 0.60/k (k = (속도/0.8)^0.5)."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        # 전진 명령만 넓히고 옆걸음·방향 유지 설정은 v41 그대로 둔다.
+        self.commands.base_velocity.ranges.lin_vel_x = (0.6, 1.0)
+        # 빨라질 때 걸음 빈도는 √배, 나머지는 보폭으로 늘리도록 리듬을 정한다.
+        self.reference_speed_exponent = 0.5

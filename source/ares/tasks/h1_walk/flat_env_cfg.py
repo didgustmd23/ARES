@@ -1,4 +1,4 @@
-"""ARES 전용 Unitree H1 보행 환경 설정. 현재 기준선은 v39(`AresH1WalkV39EnvCfg`)다."""
+"""ARES 전용 Unitree H1 보행 환경 설정과 보상 함수. v39까지의 환경이 여기 있고, v41·v42는 experimental_env_cfg.py에 있다(현재 기준선 v42)."""
 import torch
 
 from isaaclab.managers import ObservationTermCfg as ObsTerm
@@ -19,6 +19,16 @@ from .reference_motion import (
     REFERENCE_NOMINAL_SPEED, REFERENCE_COMMAND_SPEED_RANGE,
     get_reference_motion, set_reference_motion,
 )
+
+
+# 명령 속도에 따른 참조 리듬 배율 k = (속도 / 0.8)^지수다. 지수가 None인 기존 환경은 지수 1(속도에 정비례)로 계산한다.
+def reference_speed_factor(env, command_name: str) -> torch.Tensor:
+    command_speed = torch.linalg.norm(
+        env.command_manager.get_command(command_name)[:, :2],
+        dim=1,
+    ).clamp(*REFERENCE_COMMAND_SPEED_RANGE)
+    exponent = env.cfg.reference_speed_exponent
+    return (command_speed / REFERENCE_NOMINAL_SPEED) ** (1.0 if exponent is None else exponent)
 
 
 # 명령 속도에 맞춰 연속적으로 진행한 참조 모션 프레임 번호를 반환한다.
@@ -52,17 +62,13 @@ def ref_frame_ids(
     phase_cache["phase"][reset_envs] = 0.0
 
     # 명령 속도가 빠를수록 참조 모션도 빠르게, 느릴수록 천천히 진행한다.
-    command_speed = torch.linalg.norm(
-        env.command_manager.get_command(command_name)[:, :2],
-        dim=1,
-    ).clamp(*REFERENCE_COMMAND_SPEED_RANGE)
+    speed_factor = reference_speed_factor(env, command_name)
     step_increase = (episode_steps - previous_steps).clamp_min(0).float()
     phase_cache["phase"][new_steps] += (
         step_increase[new_steps]
         * env.step_dt
         * reference.fps
-        * command_speed[new_steps]
-        / REFERENCE_NOMINAL_SPEED
+        * speed_factor[new_steps]
         # 실험 환경이 지정한 배율만큼 참조 위상을 더 빠르게 진행한다.
         * env.cfg.reference_phase_rate
     )
@@ -320,6 +326,9 @@ def ref_leg_velocity_reward(
     )
     # 위상을 빠르게 진행한 만큼 같은 자세 변화에 필요한 관절 속도도 커진다.
     target_velocity = reference_velocity[frame_ids] * env.cfg.reference_phase_rate
+    # 속도 리듬 규칙을 쓰는 환경은 위상이 k배로 진행하므로 목표 관절 속도도 k배로 맞춘다.
+    if env.cfg.reference_speed_exponent is not None:
+        target_velocity = target_velocity * reference_speed_factor(env, command_name).unsqueeze(1)
 
     # 오른쪽 무릎처럼 일부 관절만 보상할 때 동일한 참조 열만 선택해 차원을 맞춘다.
     if reference_columns is not None:
@@ -502,6 +511,9 @@ class AresH1WalkFlatEnvCfg(H1FlatEnvCfg):
     # 참조 위상 진행 배율이다. 기준 환경은 1.0이며 리듬 실험에서만 바꾼다.
     reference_phase_rate: float = 1.0
 
+    # 속도 리듬 규칙 C의 지수다. None이면 기존 동작(위상만 속도에 정비례, 관절 속도·지지 시간 목표는 고정)을 유지한다.
+    reference_speed_exponent: float | None = None
+
     def __post_init__(self):
         super().__post_init__()
 
@@ -661,7 +673,11 @@ def stance_time_balance_reward(
     # 지지 시간 합은 실제 주기의 근사값이며, 너무 느리거나 빠른 교대도 완만하게 제한한다.
     if target_stance_sum is not None:
         stance_sum = state["duration"].sum(dim=1)
-        reward *= torch.exp(-torch.square((stance_sum - target_stance_sum) / stance_sum_std))
+        # 속도 리듬 규칙을 쓰는 환경은 빠를수록 짧게(0.60 / k), 느릴수록 길게 지지 시간 목표를 바꾼다.
+        target = target_stance_sum
+        if env.cfg.reference_speed_exponent is not None:
+            target = target_stance_sum / reference_speed_factor(env, command_name)
+        reward *= torch.exp(-torch.square((stance_sum - target) / stance_sum_std))
     return reward * ready * straight
 
 
