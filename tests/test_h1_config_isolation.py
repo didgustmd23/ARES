@@ -21,6 +21,7 @@ from ares.tasks.h1_walk.reference_motion import get_reference_motion  # noqa: E4
 EXPECTED_TASKS = {
     "ARES-H1-Walk-Symmetric-Scratch-v0": "flat_env_cfg:AresH1WalkV39EnvCfg",
     "ARES-H1-Walk-Stance-Rhythm-v0": "experimental_env_cfg:AresH1WalkStanceRhythmEnvCfg",
+    "ARES-H1-Walk-Heading-Hold-v0": "experimental_env_cfg:AresH1WalkHeadingHoldEnvCfg",
     "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
     "ARES-H1-Walk-Flat-v0": "flat_env_cfg:AresH1WalkFlatEnvCfg",
     "ARES-H1-Walk-Straight-v0": "flat_env_cfg:AresH1WalkStraightEnvCfg",
@@ -101,6 +102,24 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertEqual(stance.params["std"], 0.08)
         self.assertEqual(stance.params["target_stance_sum"], 0.60)
         self.assertEqual(stance.params["stance_sum_std"], 0.10)
+
+    # v41은 v39 설정에서 시작 방향, 목표 방향, 회전 명령 범위만 바꾸고 v39에는 영향을 주지 않아야 한다.
+    def test_v41_heading_hold_config(self):
+        v41 = experiments.AresH1WalkHeadingHoldEnvCfg()
+        v39 = baseline.AresH1WalkV39EnvCfg()
+        command, base_command = v41.commands.base_velocity, v39.commands.base_velocity
+        self.assertTrue(command.heading_command)
+        self.assertEqual(command.ranges.heading, (0.0, 0.0))
+        self.assertEqual(command.ranges.ang_vel_z, (-0.08, 0.08))
+        self.assertLess(max(abs(v) for v in command.ranges.ang_vel_z), 0.1)
+        self.assertEqual(v41.events.reset_base.params["pose_range"]["yaw"], (0.0, 0.0))
+        # v39 기준 설정은 그대로여야 한다.
+        self.assertEqual(base_command.ranges.ang_vel_z, (0.0, 0.0))
+        self.assertNotEqual(v39.events.reset_base.params["pose_range"]["yaw"], (0.0, 0.0))
+        self.assertNotEqual(base_command.ranges.heading, (0.0, 0.0))
+        # 보상과 위상 배율은 v39와 같아야 한다.
+        self.assertEqual(v41.reference_phase_rate, v39.reference_phase_rate)
+        self.assertEqual(v41.rewards.to_dict(), v39.rewards.to_dict())
 
     # v39·v34 설정을 만들거나 바꿔도 v19 기준 보상 집합은 바뀌지 않아야 한다.
     def test_derived_configs_do_not_change_v19(self):
