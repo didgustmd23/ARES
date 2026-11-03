@@ -32,6 +32,9 @@ _register("ARES-H1-Walk-Heading-Hold-v0", "experimental_env_cfg:AresH1WalkHeadin
 # v42 실험: v41 설정에서 전진 속도 0.6~1.0 m/s와 리듬 규칙 C(지수 0.5) 적용
 _register("ARES-H1-Walk-Speed-Range-v0", "experimental_env_cfg:AresH1WalkSpeedRangeEnvCfg")
 
+# v43 실험: v42 설정에서 목표 방향을 무작위로 바꿔 최대 ±0.4 rad/s로 돌아서는 보행
+_register("ARES-H1-Walk-Turn-v0", "experimental_env_cfg:AresH1WalkTurnEnvCfg")
+
 # 이전 기준선 v34 (v37 대조군 포함). 비교용 재생·기록에 쓴다.
 _register("ARES-H1-Walk-Stance-Rhythm-v0", "experimental_env_cfg:AresH1WalkStanceRhythmEnvCfg")
 

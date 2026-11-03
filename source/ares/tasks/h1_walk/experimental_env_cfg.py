@@ -1,5 +1,7 @@
 """v39 이후 실험 환경(v41 방향 유지, 현재 기준선 v42 속도 범위)과 비교용 v34 환경. 새 실험 환경도 이 파일에 추가한다."""
 
+import math
+
 from isaaclab.utils import configclass
 
 from .flat_env_cfg import AresH1WalkV19EnvCfg, AresH1WalkV39EnvCfg, stance_rhythm_reward_term
@@ -40,3 +42,15 @@ class AresH1WalkSpeedRangeEnvCfg(AresH1WalkHeadingHoldEnvCfg):
         self.commands.base_velocity.ranges.lin_vel_x = (0.6, 1.0)
         # 빨라질 때 걸음 빈도는 √배, 나머지는 보폭으로 늘리도록 리듬을 정한다.
         self.reference_speed_exponent = 0.5
+
+
+# v43 회전 실험이다. v42 설정에서 목표 방향을 무작위로 바꿔, 목표까지 최대 ±0.4 rad/s로 돌아선 뒤 직진하게 한다.
+@configclass
+class AresH1WalkTurnEnvCfg(AresH1WalkSpeedRangeEnvCfg):
+    """10초마다 -180~180도 중 새 목표 방향을 받고, 회전 명령 = clip(0.5 × 방향 오차, ±0.4)로 돌아서는 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        # 목표 방향만 무작위로 바꾼다. 돌아선 뒤 오차가 작아지면 회전 명령이 0.1 아래로 내려가 직진 대칭 보상이 다시 켜진다.
+        self.commands.base_velocity.ranges.heading = (-math.pi, math.pi)
+        self.commands.base_velocity.ranges.ang_vel_z = (-0.4, 0.4)

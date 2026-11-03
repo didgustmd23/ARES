@@ -23,6 +23,7 @@ EXPECTED_TASKS = {
     "ARES-H1-Walk-Stance-Rhythm-v0": "experimental_env_cfg:AresH1WalkStanceRhythmEnvCfg",
     "ARES-H1-Walk-Heading-Hold-v0": "experimental_env_cfg:AresH1WalkHeadingHoldEnvCfg",
     "ARES-H1-Walk-Speed-Range-v0": "experimental_env_cfg:AresH1WalkSpeedRangeEnvCfg",
+    "ARES-H1-Walk-Turn-v0": "experimental_env_cfg:AresH1WalkTurnEnvCfg",
     "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
     "ARES-H1-Walk-Flat-v0": "flat_env_cfg:AresH1WalkFlatEnvCfg",
     "ARES-H1-Walk-Straight-v0": "flat_env_cfg:AresH1WalkStraightEnvCfg",
@@ -136,6 +137,22 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertEqual(v42.reference_motion_path, v41.reference_motion_path)
         self.assertEqual(v42.commands.base_velocity.ranges.ang_vel_z, (-0.08, 0.08))
         self.assertEqual(v42.commands.base_velocity.ranges.lin_vel_y, v41.commands.base_velocity.ranges.lin_vel_y)
+
+    # v43은 v42에서 목표 방향 범위와 회전 명령 상한만 바꾸고, v42에는 영향을 주지 않아야 한다.
+    def test_v43_turn_config(self):
+        v43 = experiments.AresH1WalkTurnEnvCfg()
+        v42 = experiments.AresH1WalkSpeedRangeEnvCfg()
+        command, base = v43.commands.base_velocity, v42.commands.base_velocity
+        self.assertEqual(command.ranges.heading, (-np.pi, np.pi))
+        self.assertEqual(command.ranges.ang_vel_z, (-0.4, 0.4))
+        self.assertTrue(command.heading_command)
+        self.assertEqual(command.heading_control_stiffness, base.heading_control_stiffness)
+        self.assertEqual(command.ranges.lin_vel_x, base.ranges.lin_vel_x)
+        self.assertEqual(base.ranges.heading, (0.0, 0.0))
+        self.assertEqual(base.ranges.ang_vel_z, (-0.08, 0.08))
+        self.assertEqual(v43.reference_speed_exponent, v42.reference_speed_exponent)
+        self.assertEqual(v43.rewards.to_dict(), v42.rewards.to_dict())
+        self.assertEqual(v43.events.reset_base.params["pose_range"]["yaw"], (0.0, 0.0))
 
     # 위상 진행: 기존 환경은 속도에 정비례, v42는 √(속도/0.8)배이고, 0.8 m/s에서는 둘이 같아야 한다.
     def test_speed_factor_phase(self):
