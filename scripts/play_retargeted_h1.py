@@ -28,6 +28,10 @@ def main() -> None:
     parser.add_argument("--task", default="ARES-H1-Walk-Flat-v0")
     parser.add_argument("--real-time", action="store_true")
     parser.add_argument("--loop", action="store_true")
+
+    # 균형 제어 없이 관절만 확인할 수 있도록 몸통을 공중에 고정하는 옵션이다.
+    parser.add_argument("--fixed_base", action="store_true")
+
     add_launcher_args(parser)
     args = parser.parse_args()
 
@@ -51,6 +55,12 @@ def main() -> None:
     env_cfg.scene.num_envs = 1
     env_cfg.actions.joint_pos.scale = 1.0
     env_cfg.actions.joint_pos.use_default_offset = False
+
+    # 몸통을 월드에 고정하고 30 cm 들어 올려, 넘어지지 않고 발이 바닥에 닿지 않은 상태로 다리 움직임만 보이게 한다.
+    if args.fixed_base:
+        env_cfg.scene.robot.spawn.fix_root_link = True
+        x, y, z = env_cfg.scene.robot.init_state.pos
+        env_cfg.scene.robot.init_state.pos = (x, y, z + 0.3)
 
     with launch_simulation(env_cfg, args):
         env = gym.make(args.task, cfg=env_cfg)

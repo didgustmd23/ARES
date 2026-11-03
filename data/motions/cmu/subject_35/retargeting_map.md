@@ -1,5 +1,10 @@
 # CMU Subject 35 → Unitree H1 리타게팅 표
 
+> **정정 (2026-11-03):** 허벅지의 `ry`는 뼈 방향 축 회전(비틀기 → hip_yaw), `rz`는 앞뒤 축 회전(벌리기 → hip_roll)이다.
+> 아래 표와 `scripts/retarget_cmu_h1.py`는 둘이 바뀌어 있다. 기존 참조 재현을 위해 그대로 두고,
+> 새 참조는 `scripts/retarget_cmu_clip_h1.py`(hip_roll ← `rz`, 부호 양쪽 +1)로 만든다. 근거는 `PROJECT_EXPERIMENT_LOG.md`의
+> "참조 전처리 재작성" 항목에 있다.
+
 이 표는 사람 골격(ASF)의 관절 회전을 H1의 관절 목표각으로 바꾸기 위한
 초기 대응 관계다. ASF와 H1은 좌표축·기본 자세·관절 범위가 서로 다르므로,
 아래 `부호`와 `오프셋`은 리타게팅 재생으로 반드시 검증한 뒤 확정한다.
