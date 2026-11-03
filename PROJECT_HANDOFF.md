@@ -30,7 +30,16 @@ C:\ARES\logs\rsl_rl\ARES_h1_walk\2026-10-01_21-58-00_push_0p6_v1_finetune_500ite
 1. speed_0p8 학습 체크포인트 경로 확인
 2. 재생으로 동작 확인
 3. PROJECT_STUDY.md에 안정적 평면 보행 v3 기록
-# 2026-11-03 v39 채택 — 가장 최신 기준
+# 2026-11-03 v40 채택 — 가장 최신 기준
+
+- **현재 기준선:** `logs/rsl_rl/ARES_h1_walk/2026-11-03_15-30-37_imitation_v40_v39s43_continue_1500iter/model_2998.pt`
+- **Task:** `ARES-H1-Walk-Symmetric-Scratch-v0` (`AresH1WalkV39EnvCfg`, v39와 같은 설정). v39 seed 43에서 1,500회 이어 학습했다(총 2,998회).
+- **지표(PhysX, 기록 seed 42·43 평균):** 보폭 주기 0.62 s(v39 0.46), 걸음 간격 표준편차 0.010 s, 참조 위상 일치율 87%, 전진 MAE 0.016, 좌우 지지 시간 차이 0.010 s(v34 0.046), 좌우 접지 차이 2.3%p, 넘어짐 0, 발목 편향 없음. 사용자 재생 확인 완료.
+- **남은 문제:** 16초 동안 오른쪽으로 약 14도 틀어진다. 몸통 좌우 흔들림이 v34 수준이다. 기록 시작 직후 구간에서 좌우 접지 차이가 약 8%p다. 아직 0.8 m/s 직진 전용이다.
+- **비교 원칙:** v40에서 이어 학습하는 실험은 "v40 + 같은 설정 이어 학습" 대조군과 비교한다.
+- 아래 v39 항목의 기준선 설명은 이전 기준이다.
+
+# 2026-11-03 v39 채택 — v40의 출발점
 
 - **현재 기준선:** `logs/rsl_rl/ARES_h1_walk/2026-11-03_13-35-22_imitation_v39_symmetric_scratch_seed43_1500iter/model_1499.pt`
 - **Task:** `ARES-H1-Walk-Symmetric-Scratch-v0` (`AresH1WalkSymmetricScratchEnvCfg`). 처음부터 1,500회 학습, 학습 seed 43.
