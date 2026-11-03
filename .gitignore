@@ -1,0 +1,31 @@
+# Python 실행 시 자동 생성되는 캐시
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# 학습 결과: 체크포인트(.pt), TensorBoard 이벤트, 재생 CSV 등 약 1 GB
+# 기준 모델(v34 model_13090.pt)은 Git이 아닌 별도 저장소에 백업한다.
+logs/
+
+# 모션 데이터: CMU 원본(ASF/AMC)과 변환된 참조·접지 배열(NPZ)
+# 학습에 필요하므로 별도 백업한다.
+*.npz
+*.asf
+*.amc
+
+# 재생 영상 검토용 임시 프레임
+video_review_frames_*/
+
+# 실행 중 작업 폴더에 생긴 부산물
+ucode.elf
+best\[0\]
+*.log
+
+# 편집기 설정은 공용 작업 정의(tasks.json)만 공유한다.
+.vscode/*
+!.vscode/tasks.json
+
+# 운영체제가 만드는 파일
+Thumbs.db
+desktop.ini
+.DS_Store

@@ -1,0 +1,14 @@
+{
+  "frames": 57.0,
+  "fps": 50.0,
+  "cycle_seconds": 1.14,
+  "left_x_range_m": 0.45558388205808714,
+  "right_x_range_m": 0.45558387130063094,
+  "left_support_height_std_m": 3.635597078252485e-09,
+  "right_support_height_std_m": 2.943137089791681e-09,
+  "left_right_phase_rmse_m": 0.00590877342036273,
+  "left_loop_gap_m": 0.0016448187648665845,
+  "right_loop_gap_m": 0.01599996568412421,
+  "thigh_length_m": 0.40000003576278687,
+  "shank_length_m": 0.4000000059604645
+}

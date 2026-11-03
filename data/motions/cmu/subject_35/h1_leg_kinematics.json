@@ -1,0 +1,197 @@
+{
+  "asset": "C:\\Users\\YHS\\AppData\\Local\\Temp\\https\\omniverse-content-production.s3-us-west-2.amazonaws.com\\Assets\\Isaac\\6.1\\Isaac\\IsaacLab\\Robots\\Unitree\\H1\\h1_minimal.usd",
+  "joints": {
+    "left_hip_pitch": {
+      "prim_path": "/h1/joints/left_hip_pitch",
+      "axis": "X",
+      "body0": [
+        "/h1/left_hip_roll_link"
+      ],
+      "body1": [
+        "/h1/left_hip_pitch_link"
+      ],
+      "local_pos0": [
+        0.0,
+        0.11535999923944473,
+        0.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "local_rot1": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ]
+    },
+    "left_knee": {
+      "prim_path": "/h1/joints/left_knee",
+      "axis": "X",
+      "body0": [
+        "/h1/left_hip_pitch_link"
+      ],
+      "body1": [
+        "/h1/left_knee_link"
+      ],
+      "local_pos0": [
+        0.0,
+        0.0,
+        -0.40000003576278687
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "local_rot1": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ]
+    },
+    "left_ankle": {
+      "prim_path": "/h1/joints/left_ankle",
+      "axis": "X",
+      "body0": [
+        "/h1/left_knee_link"
+      ],
+      "body1": [
+        "/h1/left_ankle_link"
+      ],
+      "local_pos0": [
+        0.0,
+        0.0,
+        -0.4000000059604645
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "local_rot1": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ]
+    },
+    "right_hip_pitch": {
+      "prim_path": "/h1/joints/right_hip_pitch",
+      "axis": "X",
+      "body0": [
+        "/h1/right_hip_roll_link"
+      ],
+      "body1": [
+        "/h1/right_hip_pitch_link"
+      ],
+      "local_pos0": [
+        0.0,
+        -0.11535999923944473,
+        0.0
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "local_rot1": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ]
+    },
+    "right_knee": {
+      "prim_path": "/h1/joints/right_knee",
+      "axis": "X",
+      "body0": [
+        "/h1/right_hip_pitch_link"
+      ],
+      "body1": [
+        "/h1/right_knee_link"
+      ],
+      "local_pos0": [
+        0.0,
+        0.0,
+        -0.40000003576278687
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "local_rot1": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ]
+    },
+    "right_ankle": {
+      "prim_path": "/h1/joints/right_ankle",
+      "axis": "X",
+      "body0": [
+        "/h1/right_knee_link"
+      ],
+      "body1": [
+        "/h1/right_ankle_link"
+      ],
+      "local_pos0": [
+        0.0,
+        0.0,
+        -0.4000000059604645
+      ],
+      "local_pos1": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "local_rot0": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ],
+      "local_rot1": [
+        0.7071068286895752,
+        0.0,
+        0.0,
+        0.7071068286895752
+      ]
+    }
+  }
+}
