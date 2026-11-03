@@ -638,3 +638,11 @@ PhysX 고정 0.8 m/s, 초기 200/1,000스텝 제외, seed 42·43 평균이다. �
 - 판정: **채택.** 새 기준선은 `logs/rsl_rl/ARES_h1_walk/2026-11-03_13-35-22_imitation_v39_symmetric_scratch_seed43_1500iter/model_1499.pt`(Task `ARES-H1-Walk-Symmetric-Scratch-v0`). 사용자 재생 확인 완료.
 - seed 42 모델은 보폭이 더 짧아(0.38 s) 채택하지 않는다. 같은 설정에서도 학습 seed에 따라 보행 리듬이 달라진다.
 - 남은 과제: 걸음이 잦고 짧다(분당 약 260걸음, 한 걸음 약 0.19 m). 걸음 간격 변동이 v34보다 크다. 학습 끝까지 `feet_air_time`·`stance_time_balance` 보상이 오르고 있었으므로, 다음 실험은 이어 학습으로 보폭이 늘어나는지 확인하는 것이 후보다. 이 계열의 대조군은 "v39 seed 43 + 같은 설정 이어 학습"이 된다.
+
+# 코드 정리 (2026-11-03)
+
+- 기준 파일 `flat_env_cfg.py`: v39를 `AresH1WalkV39EnvCfg`(v19 상속)로 옮기고, `stance_time_balance_reward`, `stance_rhythm_reward_term`, `ankle_action_l2`도 여기로 옮겼다. 사용하지 않던 `alternating_foot_support`와 `reference_contact_phase = None`은 삭제했다.
+- 실험 파일 `experimental_env_cfg.py`: 비교용 v34만 남겼다. v34는 이제 v19에서 바로 상속하며, 중간 단계였던 v33 클래스는 없앴다.
+- 삭제한 Task: `Stance-Time`(v33), `Stance-Tight`(v35), `Mirrored-Hip-Roll`(v36), `Ref-Rhythm`(v38), `Straight-Phase-Reference-Stance-Stable`, `-Contact`, `-Support-IK`, `-Right-Knee-Smooth`. 이 Task들로 학습한 체크포인트를 재생하려면 커밋 `6e4f340`의 코드가 필요하다.
+- 남긴 Task 7개: Symmetric-Scratch(v39), Stance-Rhythm(v34), Straight-Phase-Reference-Symmetric(v19), Flat, Straight, Straight-Phase, Straight-Phase-Reference.
+- 검증: 남긴 7개 Task의 설정을 정리 전후 `to_dict()`로 비교해 모두 같음을 확인했다(보상 함수는 이름으로 비교). 설정 분리 테스트 11개를 새 구조에 맞게 다시 작성했고 모두 통과했다.

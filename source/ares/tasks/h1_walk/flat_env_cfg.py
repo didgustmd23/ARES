@@ -1,4 +1,4 @@
-"""ARES 전용 Unitree H1 평지 보행 환경 설정."""
+"""ARES 전용 Unitree H1 보행 환경 설정. 현재 기준선은 v39(`AresH1WalkV39EnvCfg`)다."""
 import torch
 
 from isaaclab.managers import ObservationTermCfg as ObsTerm
@@ -9,30 +9,6 @@ from isaaclab.utils import configclass
 from isaaclab_tasks.core.velocity import mdp
 from isaaclab_tasks.core.velocity.config.h1.flat_env_cfg import H1FlatEnvCfg
 from isaaclab_tasks.core.velocity.config.h1.rough_env_cfg import H1Rewards
-
-
-# 일정한 보행 위상에 맞춰 왼발과 오른발이 번갈아 지면을 지지하도록 보상한다.
-# 한쪽 발만 지지하는 상태가 예상된 발과 일치할수록 높은 값을 반환한다.
-def alternating_foot_support(
-    env,
-    command_name: str,
-    sensor_cfg: SceneEntityCfg,
-    cycle_time: float,
-) -> torch.Tensor:
-    contact_sensor = env.scene.sensors[sensor_cfg.name]
-    in_contact = contact_sensor.data.current_contact_time.torch[:, sensor_cfg.body_ids] > 0.0
-
-    # 매 보행 주기의 앞 절반은 왼발, 뒤 절반은 오른발 지지를 목표로 한다.
-    phase = torch.remainder(env.episode_length_buf.float() * env.step_dt, cycle_time)
-    left_support = phase < (cycle_time * 0.5)
-    expected_contact = torch.stack((left_support, ~left_support), dim=1)
-
-    # 실제 접지 상태와 목표 접지 상태가 일치하는 발의 비율을 계산한다.
-    reward = (in_contact == expected_contact).float().mean(dim=1)
-
-    # 정지 명령에서는 보상을 주지 않아, 서 있을 때 억지로 발을 들지 않게 한다.
-    moving = torch.linalg.norm(env.command_manager.get_command(command_name)[:, :2], dim=1) > 0.1
-    return reward * moving
 
 # 참조 경로와 데이터 접근자는 환경별 상태 관리 모듈에서 가져온다.
 from .reference_motion import (
@@ -153,7 +129,6 @@ def ref_leg_pose_reward(
     return reward * moving
 
 
-# 좌·우 다리 중 참조 자세와 더 멀어진 쪽을 기준으로 보상해 절뚝임을 직접 줄인다.
 # 왼쪽 무릎 하나를 참조 위상에 맞춰 추종시켜, 좌우 지지 시간과 무릎 진폭의 비대칭을 교정한다.
 def ref_left_knee_pose_reward(
     env,
@@ -343,7 +318,6 @@ def ref_leg_velocity_reward(
         command_name,
         reference_velocity.shape[0],
     )
-    # target_velocity = reference_velocity[frame_ids]
     # 위상을 빠르게 진행한 만큼 같은 자세 변화에 필요한 관절 속도도 커진다.
     target_velocity = reference_velocity[frame_ids] * env.cfg.reference_phase_rate
 
@@ -413,7 +387,6 @@ class AresH1V19Rewards(H1Rewards):
         },
     )
 
-    # 발을 번갈아 들기 전 좌우로 체중을 옮기는 엉덩이 움직임을 약하게 유도한다.
     # 직진 로그에서 진폭이 작았던 왼쪽 무릎을 별도로 참조해, 한쪽만 짧게 디디는 절뚝임을 줄인다.
     reference_left_knee_pose = RewTerm(
         func=ref_left_knee_pose_reward,
@@ -463,6 +436,7 @@ class AresH1V19Rewards(H1Rewards):
         },
     )
 
+    # 발을 번갈아 들기 전 좌우로 체중을 옮기는 엉덩이 움직임을 약하게 유도한다.
     reference_hip_roll_pose = RewTerm(
         func=ref_hip_roll_pose_reward,
         weight=0.03,
@@ -507,9 +481,6 @@ class AresH1V19Rewards(H1Rewards):
             "reference_columns": [RIGHT_KNEE_REFERENCE_COLUMN],
         },
     )
-
-    # 기본 작업에서는 접지 위상 보상을 끄고, 전용 대칭 접지 작업에서만 활성화한다.
-    reference_contact_phase = None
 
 
 # 이전 설정 파일의 보상 클래스 이름도 계속 읽을 수 있게 별칭을 유지한다.
@@ -615,7 +586,138 @@ class AresH1WalkSymRefEnvCfg(AresH1WalkRefEnvCfg):
 # 기존 대칭 Task를 채택된 v19 구성에 명시적으로 연결한다.
 @configclass
 class AresH1WalkV19EnvCfg(AresH1WalkSymRefEnvCfg):
-    """v19 기준: 0.8 m/s 직진, 대칭 참조, 79개 정책 관측."""
+    """이전 기준 v19: 0.8 m/s 직진, 대칭 참조, 79개 정책 관측."""
 
     rewards: AresH1V19Rewards = AresH1V19Rewards()
-        
+
+
+# 완료된 좌우 지지 시간만 비교하며, 첫 접지와 리셋 경계의 불완전한 구간은 제외한다.
+def stance_time_balance_reward(
+    env,
+    command_name: str,
+    sensor_cfg: SceneEntityCfg,
+    std: float = 0.08,
+    max_age: float = 1.0,
+    min_stance: float = 0.08,
+    target_stance_sum: float | None = None,
+    stance_sum_std: float = 0.10,
+) -> torch.Tensor:
+    if std <= 0.0 or max_age <= 0.0 or min_stance < 0.0:
+        raise ValueError("접지 시간 보상의 std/max_age는 양수, min_stance는 0 이상이어야 합니다.")
+    # 지지 시간 합의 목표를 주면 너무 빠르거나 느린 교대도 함께 제한한다.
+    if target_stance_sum is not None and (target_stance_sum <= 0.0 or stance_sum_std <= 0.0):
+        raise ValueError("지지 시간 합의 목표와 std는 양수여야 합니다.")
+    data = env.scene.sensors[sensor_cfg.name].data
+    if data.current_contact_time is None or data.last_contact_time is None:
+        raise ValueError("접지 시간 보상에는 contact sensor의 track_air_time=True가 필요합니다.")
+    current = data.current_contact_time.torch[:, sensor_cfg.body_ids]
+    completed = data.last_contact_time.torch[:, sensor_cfg.body_ids]
+    if current.shape[1] != 2:
+        raise ValueError("접지 시간 보상은 왼발, 오른발 순서의 센서 두 개가 필요합니다.")
+    contact = current > 0.0
+    steps = env.episode_length_buf
+
+    # 캐시는 환경 인스턴스에만 보관하며 초기 접지를 정상적인 한 걸음으로 세지 않는다.
+    if not hasattr(env, "_ares_stance_time_state"):
+        env._ares_stance_time_state = {
+            "steps": steps.clone(),
+            "contact": contact.clone(),
+            "armed": torch.zeros_like(contact),
+            "valid": torch.zeros_like(contact),
+            "duration": torch.zeros_like(current),
+            "finished_step": torch.zeros_like(current),
+        }
+    state = env._ares_stance_time_state
+    reset = steps < state["steps"]
+    advanced = steps != state["steps"]
+
+    # 에피소드가 바뀐 환경만 비워 다른 환경의 정상적인 지지 기록을 유지한다.
+    state["armed"][reset] = False
+    state["valid"][reset] = False
+    state["contact"][reset] = contact[reset]
+    active = (advanced & ~reset).unsqueeze(1)
+    touchdown = active & contact & ~state["contact"]
+    liftoff = active & ~contact & state["contact"]
+    state["armed"] |= touchdown
+    finished = liftoff & state["armed"]
+
+    # 센서가 저장한 실제 종료 시간을 사용하고 짧은 접촉 잡음은 유효 기록에서 제외한다.
+    state["duration"] = torch.where(finished, completed, state["duration"])
+    state["finished_step"] = torch.where(
+        finished, steps.unsqueeze(1).float(), state["finished_step"]
+    )
+    state["valid"] = torch.where(finished, completed >= min_stance, state["valid"])
+    state["armed"] &= ~liftoff
+    state["contact"].copy_(contact)
+    state["steps"].copy_(steps)
+
+    # 최근 완료된 두 지지를 연속 비교하되, 오래된 기록으로 정지 보상을 얻지 못하게 한다.
+    age = (steps.unsqueeze(1) - state["finished_step"]) * env.step_dt
+    ready = (state["valid"] & (age <= max_age)).all(dim=1)
+    command = env.command_manager.get_command(command_name)
+    straight = (command[:, 0] > 0.1) & (command[:, 1].abs() <= 0.1) & (command[:, 2].abs() <= 0.1)
+    difference = state["duration"][:, 0] - state["duration"][:, 1]
+    reward = torch.exp(-torch.square(difference / std))
+    # 지지 시간 합은 실제 주기의 근사값이며, 너무 느리거나 빠른 교대도 완만하게 제한한다.
+    if target_stance_sum is not None:
+        stance_sum = state["duration"].sum(dim=1)
+        reward *= torch.exp(-torch.square((stance_sum - target_stance_sum) / stance_sum_std))
+    return reward * ready * straight
+
+
+# v34와 v39가 함께 쓰는 지지 시간 보상 항목이다. 좌우 차이와 약 0.60초의 지지 시간 합을 유도한다.
+def stance_rhythm_reward_term() -> RewTerm:
+    return RewTerm(
+        func=stance_time_balance_reward,
+        weight=0.04,
+        params={
+            "command_name": "base_velocity",
+            "sensor_cfg": SceneEntityCfg(
+                "contact_forces",
+                body_names=["left_ankle_link", "right_ankle_link"],
+                preserve_order=True,
+            ),
+            "std": 0.08,
+            "max_age": 1.0,
+            "min_stance": 0.08,
+            "target_stance_sum": 0.60,
+            "stance_sum_std": 0.10,
+        },
+    )
+
+
+# 좌우 발목 action 크기를 같은 가중치로 감점해, 한쪽 발목으로 계속 토크를 거는 습관을 막는다.
+def ankle_action_l2(env) -> torch.Tensor:
+    if not hasattr(env, "_ares_ankle_action_indices"):
+        manager = env.action_manager
+        term = manager.get_term("joint_pos")
+        # Isaac Lab JointAction이 해석한 실제 관절 순서에서 두 발목 위치를 찾는다.
+        names = list(term._joint_names)
+        offset = 0
+        for name in manager.active_terms:
+            if name == "joint_pos":
+                break
+            offset += manager.get_term(name).action_dim
+        indices = [offset + names.index(joint) for joint in ("left_ankle", "right_ankle")]
+        env._ares_ankle_action_indices = torch.tensor(indices, device=env.device)
+    actions = env.action_manager.action[:, env._ares_ankle_action_indices]
+    return torch.sum(torch.square(actions), dim=1)
+
+
+# 현재 기준선 v39다. 처음부터 학습하며 리듬 정렬, 좌우 대칭 보상, 발목 action 감점을 적용한다.
+@configclass
+class AresH1WalkV39EnvCfg(AresH1WalkV19EnvCfg):
+    """현재 기준 v39: 0.8 m/s 직진, 참조 리듬 1.84배, 좌우 대칭 보상, 발목 action 감점."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        # 참조 리듬을 실제 보행 주기(약 0.62초)에 맞춘다.
+        self.reference_phase_rate = 1.84
+        # 한쪽 무릎에만 있던 보상을 제거해 좌우 보상을 대칭으로 맞춘다.
+        self.rewards.reference_left_knee_pose = None
+        self.rewards.reference_right_knee_pose = None
+        self.rewards.reference_right_knee_velocity = None
+        # 좌우 지지 시간 차이와 지지 시간 합을 함께 유도한다.
+        self.rewards.stance_time_balance = stance_rhythm_reward_term()
+        # 좌우 발목에 같은 크기의 action 감점을 준다.
+        self.rewards.ankle_action_l2 = RewTerm(func=ankle_action_l2, weight=-0.005)

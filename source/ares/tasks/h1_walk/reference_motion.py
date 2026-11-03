@@ -21,24 +21,6 @@ DEFAULT_REFERENCE_MOTION_PATH = REFERENCE_MOTION_PATH
 SYMMETRIC_REFERENCE_MOTION_PATH = REFERENCE_MOTION_PATH.with_name(
     "h1_targets_50hz_symmetric_sagittal.npz"
 )
-# 지지 다리를 보수적으로 보정한 대칭 참조는 별도 작업에서만 선택한다.
-STANCE_STABLE_REFERENCE_MOTION_PATH = REFERENCE_MOTION_PATH.with_name(
-    "h1_targets_50hz_symmetric_stance_stable.npz"
-)
-# 원본 접지 후보를 좌우 대칭화한 50 Hz 위상표는 접지 보상 전용 작업에서만 사용한다.
-SYMMETRIC_CONTACT_PHASE_PATH = REFERENCE_MOTION_PATH.with_name(
-    "h1_contact_phase_50hz_symmetric.npz"
-)
-
-# H1 실제 링크 기하를 이용한 지지발 고정 IK 참조는 별도 작업에서만 선택한다.
-SUPPORT_IK_REFERENCE_MOTION_PATH = REFERENCE_MOTION_PATH.with_name(
-    "h1_targets_50hz_support_ik.npz"
-)
-
-# hip_roll을 좌우 거울 관계로 교정한 대칭 참조는 v36 실험에서만 선택한다.
-MIRRORED_HIP_ROLL_REFERENCE_MOTION_PATH = REFERENCE_MOTION_PATH.with_name(
-    "h1_targets_50hz_symmetric_hip_roll.npz"
-)
 
 # 다리 관절은 원본 모션의 순서를 유지해 H1 관절과 정확히 대응시킨다.
 REFERENCE_LEG_JOINTS = (
@@ -109,15 +91,6 @@ class ReferenceMotion:
         key = (name, str(device))
         if key not in self.tensors:
             self.tensors[key] = torch.tensor(getattr(self, name), device=device, dtype=torch.float32)
-        return self.tensors[key]
-
-    # 접지 위상 실험도 환경 자체의 캐시를 사용해 다른 Task와 공유하지 않는다.
-    def contact_phase(self, path: Path, device) -> torch.Tensor:
-        key = ("contact_phase", str(path.resolve()), str(device))
-        if key not in self.tensors:
-            with np.load(path, allow_pickle=False) as data:
-                phase = np.stack((data["left_contact"], data["right_contact"]), axis=1)
-            self.tensors[key] = torch.tensor(phase, device=device, dtype=torch.bool)
         return self.tensors[key]
 
 

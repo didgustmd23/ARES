@@ -17,6 +17,28 @@ from ares.tasks.h1_walk import flat_env_cfg as baseline  # noqa: E402
 from ares.tasks.h1_walk import experimental_env_cfg as experiments  # noqa: E402
 from ares.tasks.h1_walk.reference_motion import get_reference_motion  # noqa: E402
 
+# 등록된 Task와 연결돼야 하는 설정 클래스 (정리 후 남긴 Task 전체)
+EXPECTED_TASKS = {
+    "ARES-H1-Walk-Symmetric-Scratch-v0": "flat_env_cfg:AresH1WalkV39EnvCfg",
+    "ARES-H1-Walk-Stance-Rhythm-v0": "experimental_env_cfg:AresH1WalkStanceRhythmEnvCfg",
+    "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
+    "ARES-H1-Walk-Flat-v0": "flat_env_cfg:AresH1WalkFlatEnvCfg",
+    "ARES-H1-Walk-Straight-v0": "flat_env_cfg:AresH1WalkStraightEnvCfg",
+    "ARES-H1-Walk-Straight-Phase-v0": "flat_env_cfg:AresH1WalkStraightPhaseEnvCfg",
+    "ARES-H1-Walk-Straight-Phase-Reference-v0": "flat_env_cfg:AresH1WalkRefEnvCfg",
+}
+
+# v19 보상 집합의 참조 보상 가중치
+V19_REFERENCE_WEIGHTS = {
+    "reference_leg_pose": 0.10, "reference_leg_worst_side_pose": 0.03,
+    "reference_left_knee_pose": 0.03, "reference_right_knee_pose": 0.04,
+    "straight_foot_contact_balance": 0.05, "reference_hip_roll_pose": 0.03,
+    "reference_leg_velocity": 0.02, "reference_right_knee_velocity": 0.015,
+}
+ONE_SIDED_KNEE_REWARDS = (
+    "reference_left_knee_pose", "reference_right_knee_pose", "reference_right_knee_velocity",
+)
+
 
 # 보상·관측에 필요한 최소 상태만 가진 CPU 환경을 만들어 GPU/시뮬레이터 없이 검증한다.
 def make_env(cfg):
@@ -28,25 +50,73 @@ def make_env(cfg):
     )
 
 
+# 앞에 다른 action term이 있는 가짜 action manager를 만든다.
+def make_action_env(joint_names, action):
+    terms = {
+        "other": SimpleNamespace(action_dim=2),
+        "joint_pos": SimpleNamespace(action_dim=len(joint_names), _joint_names=joint_names),
+    }
+    return SimpleNamespace(device="cpu", action_manager=SimpleNamespace(
+        active_terms=list(terms), get_term=terms.__getitem__, action=action,
+    ))
+
+
 # 서로 다른 Task와 관절 순서가 기준 환경에 영향을 주지 않는지 검증한다.
 class H1ConfigIsolationTests(unittest.TestCase):
-    # v35는 std 하나만 바꾸며 v34의 기존 파라미터와 가중치를 보존해야 한다.
-    def test_stance_tight_task_changes_only_std(self):
-        previous = experiments.AresH1WalkStanceRhythmEnvCfg()
-        current = experiments.AresH1WalkStanceTightEnvCfg()
-        before = previous.rewards.stance_time_balance
-        after = current.rewards.stance_time_balance
-        self.assertEqual(before.params["std"], 0.08)
-        self.assertEqual(after.params["std"], 0.06)
-        self.assertEqual(before.weight, after.weight)
-        self.assertIs(before.func, after.func)
-        self.assertEqual(previous.reference_motion_path, current.reference_motion_path)
-        for key in ("command_name", "target_stance_sum", "stance_sum_std", "max_age", "min_stance"):
-            self.assertEqual(before.params[key], after.params[key])
-        entry = gym.spec("ARES-H1-Walk-Stance-Tight-v0").kwargs["env_cfg_entry_point"]
-        self.assertEqual(entry, "ares.tasks.h1_walk.experimental_env_cfg:AresH1WalkStanceTightEnvCfg")
+    # 남긴 Task가 의도한 클래스에 연결되고 참조 파일이 존재해야 한다.
+    def test_task_registrations(self):
+        for task, target in EXPECTED_TASKS.items():
+            entry = gym.spec(task).kwargs["env_cfg_entry_point"]
+            self.assertEqual(entry, f"ares.tasks.h1_walk.{target}")
+            module, name = entry.split(":")
+            cfg = getattr(importlib.import_module(module), name)()
+            self.assertTrue(Path(cfg.reference_motion_path).is_file())
 
-    # 좌우 차이가 같아도 지지 시간 합이 목표에서 벗어나면 v34 보상만 감소해야 한다.
+    # v39는 v19 대비 무릎 전용 보상 제거, 지지 시간 보상, 발목 감점, 위상 배율만 다르다.
+    def test_v39_config(self):
+        v19 = baseline.AresH1WalkV19EnvCfg()
+        v39 = baseline.AresH1WalkV39EnvCfg()
+        self.assertEqual(v39.reference_phase_rate, 1.84)
+        self.assertEqual(v19.reference_phase_rate, 1.0)
+        self.assertEqual(v39.reference_motion_path, v19.reference_motion_path)
+        for name in ONE_SIDED_KNEE_REWARDS:
+            self.assertIsNone(getattr(v39.rewards, name))
+        self.assertEqual(v39.rewards.ankle_action_l2.weight, -0.005)
+        stance = v39.rewards.stance_time_balance
+        self.assertEqual(stance.weight, 0.04)
+        self.assertEqual(stance.params["target_stance_sum"], 0.60)
+        for name, weight in V19_REFERENCE_WEIGHTS.items():
+            if name not in ONE_SIDED_KNEE_REWARDS:
+                self.assertEqual(getattr(v39.rewards, name).weight, weight)
+
+    # v34는 v19 보상을 모두 유지하고 지지 시간 보상만 추가한다.
+    def test_v34_config(self):
+        v34 = experiments.AresH1WalkStanceRhythmEnvCfg()
+        self.assertEqual(v34.reference_phase_rate, 1.0)
+        self.assertFalse(hasattr(v34.rewards, "ankle_action_l2"))
+        for name, weight in V19_REFERENCE_WEIGHTS.items():
+            self.assertEqual(getattr(v34.rewards, name).weight, weight)
+        stance = v34.rewards.stance_time_balance
+        self.assertEqual(stance.weight, 0.04)
+        self.assertEqual(stance.params["std"], 0.08)
+        self.assertEqual(stance.params["target_stance_sum"], 0.60)
+        self.assertEqual(stance.params["stance_sum_std"], 0.10)
+
+    # v39·v34 설정을 만들거나 바꿔도 v19 기준 보상 집합은 바뀌지 않아야 한다.
+    def test_derived_configs_do_not_change_v19(self):
+        v19 = baseline.AresH1WalkV19EnvCfg()
+        v39 = baseline.AresH1WalkV39EnvCfg()
+        experiments.AresH1WalkStanceRhythmEnvCfg()
+        self.assertIsInstance(v19.rewards, baseline.AresH1V19Rewards)
+        self.assertFalse(hasattr(v19.rewards, "stance_time_balance"))
+        self.assertFalse(hasattr(v19.rewards, "ankle_action_l2"))
+        for name, weight in V19_REFERENCE_WEIGHTS.items():
+            self.assertEqual(getattr(v19.rewards, name).weight, weight)
+        v39.rewards.reference_leg_pose.weight = 9.0
+        self.assertEqual(v19.rewards.reference_leg_pose.weight, 0.10)
+        self.assertEqual(baseline.AresH1WalkV19EnvCfg().rewards.reference_leg_pose.weight, 0.10)
+
+    # 좌우 차이가 같아도 지지 시간 합이 목표에서 벗어나면 보상이 감소해야 한다.
     def test_stance_rhythm_reward(self):
         env = make_env(baseline.AresH1WalkV19EnvCfg())
         data = SimpleNamespace(
@@ -55,13 +125,13 @@ class H1ConfigIsolationTests(unittest.TestCase):
         )
         env.scene = SimpleNamespace(sensors={"contact_forces": SimpleNamespace(data=data)})
         sensor = SimpleNamespace(name="contact_forces", body_ids=[0, 1])
-        experiments.stance_time_balance_reward(env, "base_velocity", sensor)
+        baseline.stance_time_balance_reward(env, "base_velocity", sensor)
         env._ares_stance_time_state["valid"].fill_(True)
 
         # 유효한 최근 종료 기록으로 보상 수식만 분리해 검사한다.
         def reward(left, right, **kwargs):
             env._ares_stance_time_state["duration"].copy_(torch.tensor([[left, right]]))
-            return experiments.stance_time_balance_reward(
+            return baseline.stance_time_balance_reward(
                 env, "base_velocity", sensor, **kwargs
             ).item()
 
@@ -73,17 +143,6 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertLess(reward(0.265, 0.335, **params), reward(0.30, 0.30, **params))
         with self.assertRaises(ValueError):
             reward(0.30, 0.30, target_stance_sum=0.60, stance_sum_std=0.0)
-
-    # v34의 추가 파라미터가 v33과 v19에 전파되지 않는지 확인한다.
-    def test_stance_rhythm_task_is_isolated(self):
-        previous = experiments.AresH1WalkStanceTimeEnvCfg()
-        current = experiments.AresH1WalkStanceRhythmEnvCfg()
-        self.assertNotIn("target_stance_sum", previous.rewards.stance_time_balance.params)
-        self.assertEqual(current.rewards.stance_time_balance.params["target_stance_sum"], 0.60)
-        self.assertEqual(current.rewards.stance_time_balance.weight, 0.04)
-        self.assertEqual(current.reference_motion_path, previous.reference_motion_path)
-        entry = gym.spec("ARES-H1-Walk-Stance-Rhythm-v0").kwargs["env_cfg_entry_point"]
-        self.assertEqual(entry, "ares.tasks.h1_walk.experimental_env_cfg:AresH1WalkStanceRhythmEnvCfg")
 
     # 완료된 지지 시간, 초기 구간 제외, 리셋, 오래된 기록 만료를 CPU에서 확인한다.
     def test_completed_stance_time_reward(self):
@@ -101,7 +160,7 @@ class H1ConfigIsolationTests(unittest.TestCase):
             env.episode_length_buf.fill_(step)
             current.copy_(torch.tensor([[left, right]]))
             completed.copy_(torch.tensor([durations]))
-            return experiments.stance_time_balance_reward(env, "base_velocity", sensor).item()
+            return baseline.stance_time_balance_reward(env, "base_velocity", sensor).item()
 
         self.assertEqual(sample(0, 0.10, 0.0), 0.0)
         self.assertEqual(sample(1, 0.0, 0.02, (0.24, 0.0)), 0.0)
@@ -116,20 +175,21 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertEqual(sample(0, 0.02, 0.0), 0.0)
         self.assertFalse(env._ares_stance_time_state["valid"].any().item())
 
-    # 새 보상만 별도 Task에 추가되고 기존 기준에는 생기지 않아야 한다.
-    def test_stance_time_task_is_isolated(self):
-        cfg = baseline.AresH1WalkV19EnvCfg()
-        experiment = experiments.AresH1WalkStanceTimeEnvCfg()
-        self.assertFalse(hasattr(cfg.rewards, "stance_time_balance"))
-        self.assertEqual(experiment.rewards.stance_time_balance.weight, 0.04)
-        self.assertEqual(cfg.reference_motion_path, experiment.reference_motion_path)
-        self.assertEqual(gym.spec("ARES-H1-Walk-Stance-Time-v0").kwargs["env_cfg_entry_point"],
-                         "ares.tasks.h1_walk.experimental_env_cfg:AresH1WalkStanceTimeEnvCfg")
+    # 발목이 다른 열에 있거나 앞에 다른 action term이 있어도 두 발목 열만 감점한다.
+    def test_ankle_action_uses_actual_action_order(self):
+        for names in (["left_ankle", "knee", "right_ankle"], ["right_ankle", "left_ankle", "knee"]):
+            action = torch.zeros(1, 2 + len(names))
+            action[0, :2] = 5.0
+            action[0, 2 + names.index("left_ankle")] = 1.0
+            action[0, 2 + names.index("right_ankle")] = 2.0
+            action[0, 2 + names.index("knee")] = 7.0
+            env = make_action_env(names, action)
+            self.assertEqual(baseline.ankle_action_l2(env).item(), 5.0)
 
     # 같은 장치·환경 개수에서도 참조 경로, 텐서, 위상이 별개여야 한다.
     def test_reference_and_phase_are_environment_owned(self):
         first = make_env(baseline.AresH1WalkSymRefEnvCfg())
-        second = make_env(experiments.AresH1WalkSupportIkEnvCfg())
+        second = make_env(baseline.AresH1WalkStraightEnvCfg())
         ref_first, ref_second = get_reference_motion(first), get_reference_motion(second)
         self.assertNotEqual(ref_first.path, ref_second.path)
         snapshot = ref_first.tensor("leg_positions", "cpu").clone()
@@ -142,6 +202,19 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertEqual(baseline.ref_frame_ids(second, "base_velocity", 57).item(), 0)
         first.episode_length_buf.zero_()
         self.assertEqual(baseline.ref_frame_ids(first, "base_velocity", 57).item(), 0)
+
+    # v39의 위상 배율이 참조 프레임 진행 속도에 반영되어야 한다.
+    def test_v39_phase_rate(self):
+        v19 = make_env(baseline.AresH1WalkV19EnvCfg())
+        v39 = make_env(baseline.AresH1WalkV39EnvCfg())
+        for env in (v19, v39):
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+            env.episode_length_buf += 10
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+        # 프레임 번호는 float32 내림 오차가 있어 누적 위상 값을 직접 비교한다.
+        phase = lambda env: get_reference_motion(env).phase_cache["cpu"]["phase"].item()
+        self.assertAlmostEqual(phase(v19), 10.0, places=4)
+        self.assertAlmostEqual(phase(v39), 18.4, places=4)
 
     # 같은 파일을 읽어도 텐서와 가변 캐시를 공유하지 않는다.
     def test_same_reference_file_has_separate_caches(self):
@@ -164,52 +237,6 @@ class H1ConfigIsolationTests(unittest.TestCase):
                                    np.gradient(positions, 1.0 / ref.fps, axis=0))
         self.assertEqual(baseline.ref_phase_obs(env, "base_velocity").shape, (1, 2))
         self.assertEqual(baseline.ref_lower_body_obs(env, "base_velocity").shape, (1, 8))
-
-    # 실험 설정 생성·수정이 이미 만든 기준 보상 집합을 바꾸지 않는다.
-    def test_experiment_rewards_do_not_change_baseline(self):
-        cfg = baseline.AresH1WalkSymRefEnvCfg()
-        experiment = experiments.AresH1WalkRightKneeSmoothEnvCfg()
-        experiments.AresH1WalkContactEnvCfg()
-        self.assertIsInstance(cfg.rewards, baseline.AresH1V19Rewards)
-        self.assertFalse(hasattr(cfg.rewards, "right_knee_action_rate"))
-        self.assertIsNone(cfg.rewards.reference_contact_phase)
-        expected = {
-            "reference_leg_pose": 0.10, "reference_leg_worst_side_pose": 0.03,
-            "reference_left_knee_pose": 0.03, "reference_right_knee_pose": 0.04,
-            "straight_foot_contact_balance": 0.05, "reference_hip_roll_pose": 0.03,
-            "reference_leg_velocity": 0.02, "reference_right_knee_velocity": 0.015,
-        }
-        for name, weight in expected.items():
-            self.assertEqual(getattr(cfg.rewards, name).weight, weight)
-        experiment.rewards.reference_leg_pose.weight = 9.0
-        self.assertEqual(cfg.rewards.reference_leg_pose.weight, 0.10)
-
-    # 오른쪽 무릎이 다른 열로 이동하거나 앞에 다른 action term이 있어도 정확한 열을 고른다.
-    def test_right_knee_uses_actual_action_order(self):
-        for names in (["right_knee", "left_knee"], ["left_knee", "right_knee"]):
-            terms = {
-                "other": SimpleNamespace(action_dim=2),
-                "joint_pos": SimpleNamespace(action_dim=2, _joint_names=names),
-            }
-            index = 2 + names.index("right_knee")
-            action = torch.zeros(1, 4)
-            action[0, index] = 3.0
-            env = SimpleNamespace(action_manager=SimpleNamespace(
-                active_terms=list(terms), get_term=terms.__getitem__,
-                action=action, prev_action=torch.zeros_like(action),
-            ))
-            self.assertEqual(experiments.right_knee_action_rate_l2(env).item(), 9.0)
-            self.assertEqual(env._ares_right_knee_action_index, index)
-
-    # 기존 Task ID가 분리한 파일의 실제 클래스에 계속 연결되는지 확인한다.
-    def test_existing_task_registrations(self):
-        suffixes = ("Symmetric", "Stance-Stable", "Contact", "Support-IK", "Right-Knee-Smooth")
-        for suffix in suffixes:
-            task = f"ARES-H1-Walk-Straight-Phase-Reference-{suffix}-v0"
-            entry = gym.spec(task).kwargs["env_cfg_entry_point"]
-            module, name = entry.split(":")
-            cfg = getattr(importlib.import_module(module), name)()
-            self.assertTrue(Path(cfg.reference_motion_path).is_file())
 
 
 # Isaac Sim Python에서 직접 실행할 수 있도록 unittest 진입점을 제공한다.

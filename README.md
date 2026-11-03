@@ -82,8 +82,8 @@ PD 목표 관절 위치 → Isaac Sim PhysX의 H1
 ```text
 C:\ARES
 ├─ source/ares/tasks/h1_walk/
-│  ├─ flat_env_cfg.py          # 기준 환경과 보상 (v19 보상 집합, 참조 위상 계산)
-│  ├─ experimental_env_cfg.py  # 실험 환경 (현재 기준 v39와 이전 기준 v34 포함)
+│  ├─ flat_env_cfg.py          # 기준 환경과 보상 (현재 기준 v39, 이전 기준 v19, 참조 위상 계산)
+│  ├─ experimental_env_cfg.py  # 비교용 이전 기준 v34와 새 실험 환경
 │  ├─ reference_motion.py      # 참조 모션 경로·로딩·캐시
 │  └─ __init__.py              # Gym Task 등록
 ├─ scripts/                    # 학습·재생·기록·요약·리타게팅 스크립트
