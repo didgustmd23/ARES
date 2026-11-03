@@ -1,4 +1,5 @@
 ﻿# Project ARES — H1 가상 보행 제어 프로젝트
+
 ## ARES란?
 
 **ARES**는 **Adaptive Robotics for Embodied Simulation**의 약자입니다.
@@ -8,138 +9,158 @@
 - **Embodied**: 센서·관절·물리 법칙을 가진 실제 로봇 형태의 에이전트
 - **Simulation**: Isaac Sim과 Isaac Lab 기반의 물리 시뮬레이션 환경
 
-ARES는 시뮬레이션에서 학습한 강화학습 정책이
-전진, 좌우 이동, 회전, 외란 회복을 안정적으로 수행하도록 개발하는 프로젝트입니다.
-장기적으로는 거친 지형, 달리기, 점프, 실제 H1 로봇 적용을 위한
-sim-to-real 검증까지 확장합니다.
-## 주제명
+**주제:** Isaac Sim 기반 Unitree H1 가상 보행 제어 및 사람형 보행 학습
 
-**Project ARES: Isaac Sim 기반 Unitree H1 가상 보행 제어 및 사람형 보행 학습**
+시뮬레이션에서 학습한 강화학습 정책이 절뚝임 없이 사람처럼 걷도록 개발합니다. 장기적으로는 속도·회전 명령을 따르는 범용 보행, 상위 판단 에이전트 연결, 실제 H1 적용을 위한 sim-to-real 검증까지 확장합니다.
 
-## 목적
+## 현재 상태 (2026-11-03)
 
-Isaac Sim과 Isaac Lab에서 Unitree H1 휴머노이드 로봇의 센서, 정책, 안전 제한, 관절 제어를 연결한 가상 제어 루프를 구축한다.
+| 항목 | 내용 |
+|---|---|
+| 기준 모델 | v39 `logs/rsl_rl/ARES_h1_walk/2026-11-03_13-35-22_imitation_v39_symmetric_scratch_seed43_1500iter/model_1499.pt` |
+| 기준 Task | `ARES-H1-Walk-Symmetric-Scratch-v0` |
+| 보행 범위 | 0.8 m/s 고정 직진 전용 (정지·회전 명령은 아직 학습하지 않음) |
+| 주요 지표 | 전진 MAE 0.021, 좌우 접지 차이 0.4%p, 좌우 지지 시간 차이 0.003 s, 넘어짐 0 (PhysX, 기록 seed 42·43 평균) |
+| 이전 기준 | v34: 좌우 접지 차이 8.4%p, 좌우 지지 시간 차이 0.046 s |
+| 남은 문제 | 걸음이 잦고 짧다 (보폭 주기 0.46 s, v34는 0.62 s) |
 
-안정적으로 걷는 정책을 학습하고, 장기적으로는 실제 H1 SDK 제어 구조와 교체 가능한 형태의 소프트웨어를 만드는 것이 목표다.
+### 최근에 확인한 핵심 사실
 
-## 필요성
+1. **측정은 반드시 PhysX로.** 학습은 PhysX인데 Isaac Lab 기본 물리엔진은 Newton이다. `physics=isaacsim_physx` 없이 기록한 예전 로그는 학습과 다른 엔진의 결과일 가능성이 크다.
+2. **참조 리듬 불일치.** 실제 보행 주기(0.62 s)가 참조 모션 주기(1.14 s)와 달라, 정책이 참조를 거의 따르지 않았다. 위상을 1.84배로 맞추자(v38) 참조 일치율이 54%에서 88%로 올랐다.
+3. **오른쪽 발목 행동 편향.** 정책이 오른쪽 발목 목표각을 크게 벌려 토크를 거는 습관이 v9 무렵부터 이어져 왔다. 행동 제한·토크 감점이 없었고, 보상도 오른쪽 무릎 항목이 더 많았다.
+4. **추가 미세조정의 한계.** v34에서 같은 설정으로 500회 더 학습해도(v37 대조군) 좌우 대칭이 나빠졌다.
+5. **처음부터 다시 학습(v39)으로 해결.** 리듬 정렬, 좌우 대칭 보상, 발목 action 감점으로 1,500회 새로 학습하자 발목 편향이 사라지고 좌우 지지 시간이 거의 같아졌다. 같은 설정에서도 학습 seed에 따라 보폭이 달라졌다(seed 42 0.38 s, seed 43 0.46 s).
 
-2족 보행 로봇은 넘어짐, 충돌, 관절 한계 초과 위험 때문에 실제 장비에서 바로 학습하거나 초기 정책을 시험하기 어렵다.
-
-Isaac Sim에서는 H1의 관절, 질량, 관성, 접촉, 센서를 가상으로 반복 실행할 수 있다. 이를 통해 실제 장비에 적용하기 전에 다음을 검증한다.
-
-- 센서 관측값과 정책 입력의 일치
-- 정책 행동을 관절 목표값으로 변환하는 방식
-- 관절 범위, 속도, 자세를 제한하는 안전 감독기
-- 넘어짐 없이 느리게 걷는 기본 보행
-- 시뮬레이션과 실제 기체 차이에 견디는 정책 설계
-
-## 현재 환경
+## 실행 환경
 
 | 항목 | 구성 |
 | --- | --- |
 | 시뮬레이터 | Isaac Sim 6.1 standalone (`C:\isaacsim`) |
 | 로봇 학습 프레임워크 | Isaac Lab 3.0 (`C:\IsaacLab`) |
-| GPU | NVIDIA GeForce RTX 5080 |
-| 학습 백엔드 | RSL-RL, SKRL/AMP |
-| 프로젝트 코드 | `C:\ARES` |
+| Python 실행기 | `C:\isaacsim\python.bat` (Conda 사용 안 함) |
+| GPU | NVIDIA GeForce RTX 5080 (16 GB) |
+| 학습 백엔드 | RSL-RL PPO, 4,096 병렬 환경 |
+| 물리엔진 | PhysX (`physics=isaacsim_physx`) |
 | 목표 로봇 | Unitree H1 휴머노이드 |
-
-## 지금까지 확인한 사항
-
-- Isaac Sim GUI, PhysX 물리, RTX 5080 가속이 정상 동작한다.
-- Cartpole과 H1 Flat 보행 학습이 PhysX에서 정상 완료됐다.
-- H1 Flat 정책은 4,096개 병렬 환경에서 학습할 수 있다.
-- TensorBoard를 통해 학습 보상, 에피소드 길이, 정책 손실을 확인했다.
-- 범용 휴머노이드 AMP 예제를 실행해 모방학습 구조를 확인했다.
-- 범용 AMP 정책은 아직 안정 보행에 실패했으므로, H1용 ARES 환경과 제어 루프를 별도로 구현한다.
+| 모션 데이터 | CMU Motion Capture subject 35 보행 |
 
 ## 핵심 제어 구조
 
 ```text
-가상 H1 센서값
-(관절각, 관절속도, IMU, 속도 명령)
+[장기 목표] 카메라 → 상위 판단 에이전트(예: Cosmos 3 Edge) → 속도 명령
+                                                        ↓
+가상 H1 센서값 (관절각, 관절속도, IMU, 속도 명령, 참조 위상)
         ↓
-관측 어댑터
-(관측 순서와 정규화)
+관측 구성 (정책 입력 79개)
         ↓
-ARES 정책 추론
+ARES 보행 정책 (50 Hz)
         ↓
-안전 감독기
-(관절 범위, 속도, 기울기, 비상 정지)
+안전 감독기 (관절 범위, 속도, 기울기, 비상 정지)  ← 아직 미구현
         ↓
-가상 모터 어댑터
-(PD 목표 관절 위치)
-        ↓
-Isaac Sim PhysX의 H1
-        ↓
-다음 물리 step의 새 센서값
+PD 목표 관절 위치 → Isaac Sim PhysX의 H1
 ```
 
-이 구조가 ARES의 중심이다. 실제 H1 적용 단계에서는 가상 센서와 가상 모터 어댑터를 H1 SDK 입출력으로 교체한다. 정책, 관측 처리, 안전 감독기는 최대한 유지한다.
+실제 H1 적용 단계에서는 가상 센서와 가상 모터 부분을 H1 SDK 입출력으로 교체하고, 정책과 안전 감독기는 최대한 유지한다. 상위 에이전트는 관절을 직접 제어하지 않고 속도 명령만 내린다.
 
 ## 단계별 목표
 
-### Phase 0 — 기반 검증 완료
+| 단계 | 내용 | 상태 |
+|---|---|---|
+| Phase 0 | Isaac Sim·Isaac Lab·GPU 기반 검증, Cartpole·H1 기본 학습 | 완료 |
+| Phase 1 | ARES H1 환경 등록, Isaac Lab 원본 수정 없이 상속 | 완료 |
+| Phase 2 | 센서·행동·안전 감독기 분리 (가상 제어 루프) | 미착수 |
+| Phase 3 | 안정 보행 보상 설계 | 완료 (평지 안정 보행) |
+| Phase 4 | 강건성: 마찰·속도 외란 무작위화, 4,096 환경 학습 | 일부 완료 |
+| Phase 5 | 사람형 보행 모방 (CMU 참조 모션, 좌우 대칭) | 진행 중 |
+| Phase 6 | 범용 보행 정책 (정지·저속·회전 포함) | 미착수 |
+| Phase 7 | 상위 판단 에이전트 연결 (시뮬레이션 우선) | 미착수 |
+| Phase 8 | 실제 H1 연계 준비 (정책 내보내기, SDK 어댑터, 안전 절차) | 미착수 |
 
-- Isaac Sim, Isaac Lab, GPU, PhysX 및 VS Code 작업 흐름 확인
-- Cartpole 및 H1 기본 학습 성공
-- TensorBoard로 학습 로그 확인
+## 폴더 구조
 
-### Phase 1 — ARES H1 환경의 최소 구현
+```text
+C:\ARES
+├─ source/ares/tasks/h1_walk/
+│  ├─ flat_env_cfg.py          # 기준 환경과 보상 (v19 보상 집합, 참조 위상 계산)
+│  ├─ experimental_env_cfg.py  # 실험 환경 (현재 기준 v39와 이전 기준 v34 포함)
+│  ├─ reference_motion.py      # 참조 모션 경로·로딩·캐시
+│  └─ __init__.py              # Gym Task 등록
+├─ scripts/                    # 학습·재생·기록·요약·리타게팅 스크립트
+├─ tests/                      # 설정 분리 테스트
+├─ data/motions/cmu/subject_35/  # CMU 원본과 H1 참조 모션 (NPZ는 Git 제외)
+└─ logs/                       # 학습 결과 (Git 제외)
+```
 
-- `ARES-H1-Walk-Flat-v0` 환경을 프로젝트 코드에 등록
-- Isaac Lab의 H1 Flat 환경을 원본 수정 없이 상속
-- 평지와 저속 전진 명령에서 단일 H1 실행 검증
+## 자주 쓰는 명령
 
-완료 기준: ARES 이름의 환경을 학습·재생할 수 있고, 기본 H1과 동일한 물리 동작을 재현한다.
+모든 명령은 `C:\ARES`에서 실행한다. 학습·재생·기록 모두 `physics=isaacsim_physx`를 붙인다.
 
-### Phase 2 — 가상 제어 루프 분리
+**Smoke test** (설정 변경 후 1회 확인, `SimulationContext cleared`까지 출력되면 통과)
 
-- H1 상태를 읽는 센서 어댑터 구현
-- 정책 관측 구성과 행동 변환 구현
-- PD 목표 관절 위치 명령을 가상 H1에 적용
-- 관절 범위·속도·몸통 기울기 안전 제한 구현
+```powershell
+C:\isaacsim\python.bat -u .\scripts\train_h1_ares.py `
+  --rl_library rsl_rl --task <Task> --checkpoint <시작_모델.pt> `
+  --num_envs 4096 --max_iterations 1 --seed 42 --device cuda:0 `
+  --logger tensorboard --experiment_name ARES_h1_walk `
+  --run_name <실험이름>_smoke physics=isaacsim_physx
+```
 
-완료 기준: 정책, 안전 감독기, 가상 H1 액추에이터가 코드상 분리되고 각 입출력을 확인할 수 있다.
+**미세조정 학습:** 위 명령에서 `--max_iterations 500`, `--run_name <실험이름>_finetune_500iter`로 바꾼다. 처음부터 학습할 때는 `--checkpoint`를 뺀다.
 
-### Phase 3 — 안정 보행 보상 설계
+**재생 (GUI)**
 
-- 목표 전진 속도 추종 보상
-- 직립 자세와 적정 몸통 높이 보상
-- 발 미끄럼, 과도한 몸통 회전, 급격한 행동 변화 감점
-- 비발 접촉, 과도한 기울기, 공중 회전 종료 조건
-- 좌우 발 교대와 적절한 체공 시간 보상
+```powershell
+C:\isaacsim\python.bat -u .\scripts\play_h1_ares.py `
+  --rl_library rsl_rl --task <Task> --checkpoint <모델.pt> `
+  --num_envs 1 --device cuda:0 --visualizer kit --max_visible_envs 1 --real-time `
+  physics=isaacsim_physx
+```
 
-완료 기준: H1이 평지에서 비행·회전·반복 넘어짐 없이 저속으로 이동한다.
+**고정 0.8 m/s 보행 기록** (seed 42와 43 두 번)
 
-### Phase 4 — 강건성 및 성능
+```powershell
+C:\isaacsim\python.bat .\scripts\record_h1_gait.py --task <Task> --checkpoint <모델.pt> `
+  --seed 42 --fixed_lin_vel_x 0.8 --fixed_lin_vel_y 0.0 --fixed_ang_vel_z 0.0 `
+  --output <모델_폴더>\gait_fixed_0p8_physx.csv physics=isaacsim_physx
+```
 
-- 마찰, 질량, 센서 노이즈, 제어 지연을 무작위화
-- 32 → 256 → 1,024 → 4,096 환경으로 확장
-- VRAM, steps/s, 성공률, 평균 에피소드 길이 기록
+**설정 분리 테스트**
 
-완료 기준: 환경 변화에도 안정적인 보행을 유지하고 재현 가능한 체크포인트를 남긴다.
+```powershell
+C:\isaacsim\python.bat -m unittest tests.test_h1_config_isolation
+```
 
-### Phase 5 — 사람형 보행 모방
+## 실험 절차
 
-- H1 관절 구조에 맞는 보행 모션 데이터 준비 및 리타게팅
-- H1 전용 AMP 또는 모방학습 환경 구성
-- 보폭, 발 교대, 몸통 흔들림, 팔 동작 평가
+```text
+설정 변경 → 테스트 → smoke → 500회 미세조정 → PhysX 고정 0.8 m/s 기록 (seed 42·43)
+→ 기준선·대조군과 비교 → 재생 확인 → 채택/기각 → 문서 기록
+```
 
-완료 기준: 단순 속도 추종을 넘어 자연스러운 리듬의 H1 보행을 구현한다.
+판정 지표: 좌우 접지 차이, 좌우 지지 시간 차이, 걸음 간격 불규칙성, 전진 MAE, 넘어짐 비율, 참조 위상 일치율.
 
-### Phase 6 — 실제 H1 연계 준비
+## 문서
 
-- 학습 정책 내보내기와 실행 성능 확인
-- 실제 H1 SDK와 호환되는 입출력 어댑터 설계
-- 하네스, 비상 정지, 저속 검증 절차 문서화
+| 파일 | 내용 |
+|---|---|
+| `PROJECT_HANDOFF.md` | 현재 기준선, 최근 판정, 다음 할 일 (먼저 읽기) |
+| `PROJECT_EXPERIMENT_LOG.md` | v11 이후 실험별 변경·결과·판정 |
+| `PROJECT_STUDY.md` | 강화학습 개념, 명령 설명, 초기 실험(v1~v10) 기록 |
+| `PROJECT_PLAN.md` | 초기 개발 계획 (2026-09-24, 현재 방향과 일부 다름) |
 
-완료 기준: 실물 장비에 연결하기 전 필요한 안전·인터페이스·검증 항목이 모두 정의된다.
+## Git에서 제외하는 파일
+
+`.gitignore`로 아래를 제외한다. 학습과 재생에 필요하므로 별도로 백업한다.
+
+- `logs/`: 체크포인트, TensorBoard, 보행 CSV, 학습 설정(`params/*.yaml`)
+- `*.npz`, `*.asf`, `*.amc`: CMU 원본과 변환된 참조 모션
 
 ## 원칙
 
 - Isaac Lab 원본은 수정하지 않고 ARES 코드에서 환경을 확장한다.
-- 한 번에 하나의 변경만 적용하고, 학습 결과와 TensorBoard를 통해 검증한다.
+- 한 번에 하나의 변경만 적용한다. 예외(예: 처음부터 학습)는 문서에 이유를 남긴다.
+- 기존 Task는 고치지 않고 새 환경 클래스를 추가해, 이전 모델을 그대로 재현할 수 있게 한다.
+- v34 기반 실험은 같은 학습량의 대조군(v37)과 비교한다.
 - 체크포인트, 설정, 실행 명령을 기록해 같은 결과를 재현할 수 있게 한다.
 - 실제 로봇에는 시뮬레이션 검증과 안전 제한 없이 정책을 적용하지 않는다.

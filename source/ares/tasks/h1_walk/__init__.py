@@ -2,6 +2,21 @@
 
 import gymnasium as gym
 
+# 좌우 대칭 보상과 발목 action 감점으로 처음부터 학습하는 v39 실험을 등록한다.
+gym.register(
+    id="ARES-H1-Walk-Symmetric-Scratch-v0",
+    entry_point="isaaclab.envs:ManagerBasedRLEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.experimental_env_cfg:AresH1WalkSymmetricScratchEnvCfg",
+        "rsl_rl_cfg_entry_point": (
+            "isaaclab_tasks.core.velocity.config.h1.agents."
+            "rsl_rl_ppo_cfg:H1FlatPPORunnerCfg"
+        ),
+        "default_agent": "rsl_rl",
+    },
+)
+
 # v34 기준에서 참조 위상 속도만 실제 보행 주기에 맞춘 v38 실험을 등록한다.
 gym.register(
     id="ARES-H1-Walk-Ref-Rhythm-v0",

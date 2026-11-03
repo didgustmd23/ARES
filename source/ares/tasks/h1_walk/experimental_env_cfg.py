@@ -157,6 +157,42 @@ class AresH1WalkRefRhythmEnvCfg(AresH1WalkStanceRhythmEnvCfg):
         super().__post_init__()
         self.reference_phase_rate = 1.84
 
+
+# 좌우 발목 action 크기를 같은 가중치로 감점해, 한쪽 발목으로 계속 토크를 거는 습관을 막는다.
+def ankle_action_l2(env) -> torch.Tensor:
+    if not hasattr(env, "_ares_ankle_action_indices"):
+        manager = env.action_manager
+        term = manager.get_term("joint_pos")
+        # Isaac Lab JointAction이 해석한 실제 관절 순서에서 두 발목 위치를 찾는다.
+        names = list(term._joint_names)
+        offset = 0
+        for name in manager.active_terms:
+            if name == "joint_pos":
+                break
+            offset += manager.get_term(name).action_dim
+        indices = [offset + names.index(joint) for joint in ("left_ankle", "right_ankle")]
+        env._ares_ankle_action_indices = torch.tensor(indices, device=env.device)
+    actions = env.action_manager.action[:, env._ares_ankle_action_indices]
+    return torch.sum(torch.square(actions), dim=1)
+
+
+# 처음부터 다시 학습하는 v39 환경이다. 리듬 정렬, 좌우 대칭 보상, 발목 action 감점을 함께 적용한다.
+@configclass
+class AresH1WalkSymmetricScratchEnvCfg(AresH1WalkStanceRhythmEnvCfg):
+    """좌우 대칭 보상과 발목 action 제한을 갖춘 처음부터 학습용 직진 보행 환경."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        # 참조 리듬을 실제 보행 주기(약 0.62초)에 맞춘다.
+        self.reference_phase_rate = 1.84
+        # 한쪽 무릎에만 있던 보상을 제거해 좌우 보상을 대칭으로 맞춘다.
+        self.rewards.reference_left_knee_pose = None
+        self.rewards.reference_right_knee_pose = None
+        self.rewards.reference_right_knee_velocity = None
+        # 좌우 발목에 같은 크기의 action 감점을 준다.
+        self.rewards.ankle_action_l2 = RewTerm(func=ankle_action_l2, weight=-0.005)
+
+
 # 실제 action 관절 순서에서 오른쪽 무릎을 찾아 환경별로 한 번만 저장한다.
 def right_knee_action_rate_l2(env) -> torch.Tensor:
     if not hasattr(env, "_ares_right_knee_action_index"):
