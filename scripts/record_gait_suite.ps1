@@ -1,11 +1,13 @@
 ﻿# 학습 실행 하나에 대해 표준 보행 기록(직진 4종, 선택 시 회전 2종)을 차례로 만든다.
 # 사용법 (C:\ARES에서):
-#   .\scripts\record_gait_suite.ps1 -Task ARES-H1-Walk-Speed-Range-v0 -RunDir <실행 폴더> [-Checkpoint model_4496.pt] [-Turn]
+#   .\scripts\record_gait_suite.ps1 -Task ARES-H1-Walk-Speed-Range-v0 -RunDir <실행 폴더> [-Checkpoint model_4496.pt] [-Turn] [-OutDir <저장 폴더>]
 # RunDir은 logs\rsl_rl\ARES_h1_walk 아래 폴더 이름이나 전체 경로다. Checkpoint를 빼면 번호가 가장 큰 model_*.pt를 쓴다.
+# OutDir을 주면 기록을 실행 폴더 대신 그 폴더(logs\rsl_rl\ARES_h1_walk 아래 이름 또는 전체 경로)에 저장한다. 평가 전용 Task로 기록할 때 원래 기록을 덮어쓰지 않게 한다.
 param(
     [Parameter(Mandatory = $true)][string]$Task,
     [Parameter(Mandatory = $true)][string]$RunDir,
     [string]$Checkpoint = "",
+    [string]$OutDir = "",
     [switch]$Turn
 )
 
@@ -20,7 +22,11 @@ if ($Checkpoint -eq "") {
 }
 $model = Join-Path $RunDir $Checkpoint
 if (-not (Test-Path $model)) { throw "체크포인트가 없습니다: $model" }
-Write-Host "[기록] Task $Task, 모델 $model"
+# 저장 폴더를 정한다. 지정하지 않으면 실행 폴더에 저장한다.
+if ($OutDir -eq "") { $OutDir = $RunDir }
+elseif (-not [IO.Path]::IsPathRooted($OutDir)) { $OutDir = Join-Path "logs\rsl_rl\ARES_h1_walk" $OutDir }
+New-Item -ItemType Directory -Force $OutDir | Out-Null
+Write-Host "[기록] Task $Task, 모델 $model, 저장 $OutDir"
 
 # (전진 속도, 회전 속도, 기록 seed, 파일 이름). compare_gait_records.py가 같은 이름을 읽는다.
 $cases = @(
@@ -38,7 +44,7 @@ foreach ($c in $cases) {
     Write-Host "[기록] 전진 $($c[0]) m/s, 회전 $($c[1]) rad/s, seed $($c[2]) -> $($c[3])"
     C:\isaacsim\python.bat .\scripts\record_h1_gait.py --task $Task --checkpoint $model `
         --seed $c[2] --fixed_lin_vel_x $c[0] --fixed_lin_vel_y 0.0 --fixed_ang_vel_z $c[1] `
-        --output (Join-Path $RunDir $c[3]) physics=isaacsim_physx
+        --output (Join-Path $OutDir $c[3]) physics=isaacsim_physx
     if ($LASTEXITCODE -ne 0) { throw "기록 실패: $($c[3])" }
 }
-Write-Host "[기록] 완료: $RunDir"
+Write-Host "[기록] 완료: $OutDir"

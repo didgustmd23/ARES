@@ -15,6 +15,7 @@ import ares  # noqa: F401, E402
 import gymnasium as gym  # noqa: E402
 from ares.tasks.h1_walk import flat_env_cfg as baseline  # noqa: E402
 from ares.tasks.h1_walk import experimental_env_cfg as experiments  # noqa: E402
+from ares.tasks.h1_walk import symmetry as mirror  # noqa: E402
 from ares.tasks.h1_walk.reference_motion import get_reference_motion  # noqa: E402
 
 # 등록된 Task와 연결돼야 하는 설정 클래스 (정리 후 남긴 Task 전체)
@@ -24,6 +25,14 @@ EXPECTED_TASKS = {
     "ARES-H1-Walk-Heading-Hold-v0": "experimental_env_cfg:AresH1WalkHeadingHoldEnvCfg",
     "ARES-H1-Walk-Speed-Range-v0": "experimental_env_cfg:AresH1WalkSpeedRangeEnvCfg",
     "ARES-H1-Walk-Turn-v0": "experimental_env_cfg:AresH1WalkTurnEnvCfg",
+    "ARES-H1-Walk-Hip-Roll-Fixed-v0": "experimental_env_cfg:AresH1WalkHipRollFixedEnvCfg",
+    "ARES-H1-Walk-Even-Loop-v0": "experimental_env_cfg:AresH1WalkEvenLoopEnvCfg",
+    "ARES-H1-Walk-Clean-Reference-v0": "experimental_env_cfg:AresH1WalkCleanReferenceEnvCfg",
+    "ARES-H1-Walk-Turn-Symmetric-v0": "experimental_env_cfg:AresH1WalkTurnEnvCfg",
+    "ARES-H1-Walk-Clean-Symmetric-v0": "experimental_env_cfg:AresH1WalkCleanReferenceEnvCfg",
+    "ARES-H1-Walk-Com-Random-v0": "experimental_env_cfg:AresH1WalkComRandomEnvCfg",
+    "ARES-H1-Walk-Turn-Com-Mirror-v0":"experimental_env_cfg:AresH1WalkTurnComMirrorEnvCfg",
+    "ARES-H1-Walk-Clean-Com-Mirror-v0": "experimental_env_cfg:AresH1WalkCleanComMirrorEnvCfg",
     "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
     "ARES-H1-Walk-Flat-v0": "flat_env_cfg:AresH1WalkFlatEnvCfg",
     "ARES-H1-Walk-Straight-v0": "flat_env_cfg:AresH1WalkStraightEnvCfg",
@@ -153,6 +162,120 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertEqual(v43.reference_speed_exponent, v42.reference_speed_exponent)
         self.assertEqual(v43.rewards.to_dict(), v42.rewards.to_dict())
         self.assertEqual(v43.events.reset_base.params["pose_range"]["yaw"], (0.0, 0.0))
+
+    # v44는 v43에서 참조 파일만 다르고, 새 참조는 hip_roll 두 열만 바뀌고 좌우 거울 대칭이어야 한다.
+    def test_v44_hip_roll_fixed_reference(self):
+        v44 = experiments.AresH1WalkHipRollFixedEnvCfg()
+        v43 = experiments.AresH1WalkTurnEnvCfg()
+        self.assertNotEqual(v44.reference_motion_path, v43.reference_motion_path)
+        self.assertEqual(v43.reference_motion_path, str(baseline.SYMMETRIC_REFERENCE_MOTION_PATH.resolve()))
+        self.assertEqual(v44.rewards.to_dict(), v43.rewards.to_dict())
+        self.assertEqual(v44.commands.to_dict(), v43.commands.to_dict())
+        self.assertEqual(v44.reference_speed_exponent, v43.reference_speed_exponent)
+        old, new = get_reference_motion(make_env(v43)), get_reference_motion(make_env(v44))
+        np.testing.assert_array_equal(old.leg_positions, new.leg_positions)
+        self.assertFalse(np.allclose(old.hip_roll_positions, new.hip_roll_positions))
+        left, right = new.hip_roll_positions[:, 0], new.hip_roll_positions[:, 1]
+        self.assertAlmostEqual(float(left.mean()), 0.0, places=4)
+        self.assertLess(np.corrcoef(left, np.roll(right, -(len(right) // 2)))[0, 1], -0.95)
+
+    # v45는 v43에서 참조(56프레임)와 위상 배율만 다르고, 한 주기 시간과 좌우 반 주기 관계가 맞아야 한다.
+    def test_v45_even_loop_reference(self):
+        v45 = experiments.AresH1WalkEvenLoopEnvCfg()
+        v43 = experiments.AresH1WalkTurnEnvCfg()
+        self.assertEqual(v45.rewards.to_dict(), v43.rewards.to_dict())
+        self.assertEqual(v45.commands.to_dict(), v43.commands.to_dict())
+        old, new = get_reference_motion(make_env(v43)), get_reference_motion(make_env(v45))
+        self.assertEqual(len(old.leg_positions), 57)
+        self.assertEqual(len(new.leg_positions), 56)
+        # 한 주기 시간 = 프레임 수 / (fps × 위상 배율)이 같아야 한다.
+        self.assertAlmostEqual(56 / (50 * v45.reference_phase_rate), 57 / (50 * v43.reference_phase_rate), places=6)
+        # 오른쪽 sagittal 관절은 왼쪽을 정확히 반 주기(28프레임) 민 파형이다.
+        np.testing.assert_allclose(new.leg_positions[:, 1::2], np.roll(new.leg_positions[:, 0::2], 28, axis=0), atol=1e-6)
+        # hip_roll은 기존 참조의 앞 56프레임 그대로다.
+        np.testing.assert_array_equal(new.hip_roll_positions, old.hip_roll_positions[:56])
+
+    # v46은 v43에서 참조와 위상 배율만 다르고, 새 참조는 56프레임·좌우 대칭(hip_roll 거울 포함)이어야 한다.
+    def test_v46_clean_reference(self):
+        v46 = experiments.AresH1WalkCleanReferenceEnvCfg()
+        v43 = experiments.AresH1WalkTurnEnvCfg()
+        self.assertEqual(v46.rewards.to_dict(), v43.rewards.to_dict())
+        self.assertEqual(v46.commands.to_dict(), v43.commands.to_dict())
+        self.assertAlmostEqual(56 / (50 * v46.reference_phase_rate), 57 / (50 * v43.reference_phase_rate), places=6)
+        ref = get_reference_motion(make_env(v46))
+        self.assertEqual(len(ref.leg_positions), 56)
+        np.testing.assert_allclose(ref.leg_positions[:, 1::2], np.roll(ref.leg_positions[:, 0::2], 28, axis=0), atol=1e-6)
+        np.testing.assert_allclose(ref.hip_roll_positions[:, 1], -np.roll(ref.hip_roll_positions[:, 0], 28), atol=1e-6)
+
+    # v49는 v43과 base_com 이벤트(몸통 질량 중심 x·y ±1 cm, 시작 시 한 번)만 다르다.
+    def test_v49_com_random_config(self):
+        v49 = experiments.AresH1WalkComRandomEnvCfg()
+        v43 = experiments.AresH1WalkTurnEnvCfg()
+        self.assertEqual(v49.rewards.to_dict(), v43.rewards.to_dict())
+        self.assertEqual(v49.commands.to_dict(), v43.commands.to_dict())
+        self.assertEqual(v49.reference_motion_path, v43.reference_motion_path)
+        events = v49.events.to_dict()
+        term = events.pop("base_com")
+        original = v43.events.to_dict()
+        self.assertIsNone(original.pop("base_com"))
+        self.assertEqual(events, original)
+        self.assertEqual(term["mode"], "startup")
+        self.assertEqual(term["params"]["asset_cfg"]["body_names"], "torso_link")
+        self.assertEqual(term["params"]["com_range"], {"x": (-0.01, 0.01), "y": (-0.01, 0.01), "z": (0.0, 0.0)})
+
+    # 질량 중심 반전 평가 환경은 원래 환경과 이벤트 하나(torso_com_mirror)만 다르다.
+    def test_com_mirror_eval_config(self):
+        pairs = (
+            (experiments.AresH1WalkTurnComMirrorEnvCfg(), experiments.AresH1WalkTurnEnvCfg()),
+            (experiments.AresH1WalkCleanComMirrorEnvCfg(), experiments.AresH1WalkCleanReferenceEnvCfg()),
+        )
+        for mirrored, original in pairs:
+            self.assertEqual(mirrored.rewards.to_dict(), original.rewards.to_dict())
+            self.assertEqual(mirrored.commands.to_dict(), original.commands.to_dict())
+            self.assertEqual(mirrored.reference_motion_path, original.reference_motion_path)
+            events = mirrored.events.to_dict()
+            term = events.pop("torso_com_mirror")
+            self.assertEqual(events, original.events.to_dict())
+            self.assertEqual(term["mode"], "startup")
+            self.assertEqual(term["params"]["y_scale"], -1.0)
+            self.assertEqual(term["params"]["asset_cfg"]["body_names"], "torso_link")
+
+    # v47만 대칭 PPO 설정을 쓰고, 다른 Task는 기본 H1 Flat PPO 설정을 그대로 쓴다.
+    def test_v47_symmetric_agent(self):
+        from ares.tasks.h1_walk.agents_cfg import H1SymmetricPPORunnerCfg
+        for task in ("ARES-H1-Walk-Turn-Symmetric-v0", "ARES-H1-Walk-Clean-Symmetric-v0"):
+            self.assertEqual(gym.spec(task).kwargs["rsl_rl_cfg_entry_point"],
+                             "ares.tasks.h1_walk.agents_cfg:H1SymmetricPPORunnerCfg")
+        self.assertTrue(gym.spec("ARES-H1-Walk-Turn-v0").kwargs["rsl_rl_cfg_entry_point"].endswith(":H1FlatPPORunnerCfg"))
+        symmetry = H1SymmetricPPORunnerCfg().algorithm.symmetry_cfg
+        self.assertTrue(symmetry.use_data_augmentation)
+        self.assertFalse(symmetry.use_mirror_loss)
+        self.assertIs(symmetry.data_augmentation_func, mirror.compute_symmetric_states)
+
+    # 거울 변환: 관절 좌우 교환·부호, 두 번 적용하면 원래대로, 대칭 참조에서는 반 주기 뒤 목표와 같아야 한다.
+    def test_mirror_transform(self):
+        names = ["left_hip_yaw", "right_hip_yaw", "torso", "left_hip_roll", "right_hip_roll",
+                 "left_shoulder_pitch", "right_shoulder_pitch", "left_hip_pitch", "right_hip_pitch",
+                 "left_shoulder_roll", "right_shoulder_roll", "left_knee", "right_knee",
+                 "left_shoulder_yaw", "right_shoulder_yaw", "left_ankle", "right_ankle", "left_elbow", "right_elbow"]
+        source, sign = mirror.joint_mirror_map(names)
+        self.assertEqual((source[0], sign[0]), (1, -1.0))   # left_hip_yaw <- right_hip_yaw, 부호 반전
+        self.assertEqual((source[2], sign[2]), (2, -1.0))   # torso는 자기 자신, 부호 반전
+        self.assertEqual((source[7], sign[7]), (8, 1.0))    # left_hip_pitch <- right_hip_pitch
+        self.assertEqual((source[11], sign[11]), (12, 1.0)) # left_knee <- right_knee
+        src, sgn = torch.tensor(source), torch.tensor(sign)
+        obs = torch.randn(5, 79)
+        once = mirror.mirror_policy_obs(obs, src, sgn, src, sgn)
+        torch.testing.assert_close(mirror.mirror_policy_obs(once, src, sgn, src, sgn), obs)
+        # 명령 vy·wz, 몸통 각속도 x·z, 위상 부호가 뒤집힌다.
+        torch.testing.assert_close(once[:, 9:12], obs[:, 9:12] * torch.tensor([1.0, -1.0, -1.0]))
+        torch.testing.assert_close(once[:, 69:71], -obs[:, 69:71])
+        # 깨끗한 대칭 참조(56프레임)에서 거울 목표 = 반 주기(28프레임) 뒤 목표.
+        ref = get_reference_motion(make_env(experiments.AresH1WalkCleanReferenceEnvCfg())).lower_body_positions
+        obs = torch.zeros(len(ref), 79)
+        obs[:, 71:79] = torch.tensor(ref)
+        mirrored = mirror.mirror_policy_obs(obs, src, sgn, src, sgn)[:, 71:79]
+        torch.testing.assert_close(mirrored, torch.tensor(np.roll(ref, -28, axis=0)), atol=1e-5, rtol=0)
 
     # 위상 진행: 기존 환경은 속도에 정비례, v42는 √(속도/0.8)배이고, 0.8 m/s에서는 둘이 같아야 한다.
     def test_speed_factor_phase(self):

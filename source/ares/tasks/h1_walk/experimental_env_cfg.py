@@ -2,9 +2,15 @@
 
 import math
 
+import torch
+
+from isaaclab.envs import mdp
+from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
 
 from .flat_env_cfg import AresH1WalkV19EnvCfg, AresH1WalkV39EnvCfg, stance_rhythm_reward_term
+from .reference_motion import SYMMETRIC_REFERENCE_MOTION_PATH, set_reference_motion
 
 
 # 이전 기준선 v34다. v19 보상에 좌우 지지 시간 보상만 더한 설정이며, v37 대조군도 이 설정을 쓴다.
@@ -54,3 +60,113 @@ class AresH1WalkTurnEnvCfg(AresH1WalkSpeedRangeEnvCfg):
         # 목표 방향만 무작위로 바꾼다. 돌아선 뒤 오차가 작아지면 회전 명령이 0.1 아래로 내려가 직진 대칭 보상이 다시 켜진다.
         self.commands.base_velocity.ranges.heading = (-math.pi, math.pi)
         self.commands.base_velocity.ranges.ang_vel_z = (-0.4, 0.4)
+
+
+# v44 hip_roll 참조 수정 실험이다. v43 설정에서 참조 파일만 hip_roll 축을 바로잡은 파일로 바꾼다.
+# 기존 hip_roll 목표는 허벅지 비틀기(ry)였고 좌우 대칭이 아니었다. 다른 관절·프레임 구성은 같다.
+HIP_ROLL_FIXED_REFERENCE_MOTION_PATH = SYMMETRIC_REFERENCE_MOTION_PATH.with_name(
+    "h1_targets_50hz_symmetric_hip_roll_fixed.npz"
+)
+
+
+@configclass
+class AresH1WalkHipRollFixedEnvCfg(AresH1WalkTurnEnvCfg):
+    """v43과 같고, hip_roll 참조만 벌리기(rz) 축·좌우 거울 대칭으로 바꾼 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        set_reference_motion(self, HIP_ROLL_FIXED_REFERENCE_MOTION_PATH)
+
+
+# v45 짝수 루프 실험이다. v43 설정에서 참조를 끝 프레임을 뺀 56프레임 대칭 참조로 바꾼다.
+# 57프레임 참조는 대칭화 반 주기가 28프레임으로 잘려 좌우 박자가 1프레임 달랐다. 매핑·0점·hip_roll은 기존과 같다.
+EVEN_LOOP_REFERENCE_MOTION_PATH = SYMMETRIC_REFERENCE_MOTION_PATH.with_name(
+    "h1_targets_50hz_symmetric_sagittal_even.npz"
+)
+
+
+@configclass
+class AresH1WalkEvenLoopEnvCfg(AresH1WalkTurnEnvCfg):
+    """v43과 같고, 참조만 56프레임 짝수 루프로 바꾸고 위상 배율을 맞춰 보폭 주기(약 0.62초)를 유지한 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        set_reference_motion(self, EVEN_LOOP_REFERENCE_MOTION_PATH)
+        # 프레임 수가 57 → 56으로 줄어든 만큼 위상 배율을 낮춰 한 주기 시간을 v43과 같게 둔다.
+        self.reference_phase_rate = 1.84 * 56 / 57
+
+
+# v46 깨끗한 참조 실험이다. v43 설정에서 참조를 retarget_cmu_clip_h1.py로 만든 35_01 참조로 바꾼다.
+# 짝수 56프레임(시작 51), 한 주기 평균 0점, hip_roll 축 수정, hip_roll·hip_yaw까지 좌우 대칭이다.
+CLEAN_REFERENCE_MOTION_PATH = SYMMETRIC_REFERENCE_MOTION_PATH.with_name("h1_targets_50hz_35_01.npz")
+
+
+@configclass
+class AresH1WalkCleanReferenceEnvCfg(AresH1WalkTurnEnvCfg):
+    """v43과 같고, 참조만 새 전처리로 만든 35_01 참조(56프레임)로 바꾸고 위상 배율로 보폭 주기를 유지한 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        set_reference_motion(self, CLEAN_REFERENCE_MOTION_PATH)
+        # 56프레임이므로 v45와 같은 배율로 한 주기 시간(약 0.62초)을 v43과 같게 둔다.
+        self.reference_phase_rate = 1.84 * 56 / 57
+
+
+# v49 질량 중심 무작위화 실험이다. v43 설정에서 몸통 질량 중심을 환경마다 설계값(y = +2.8 mm) 기준 x·y ±1 cm 안에서 무작위로 옮긴다.
+# 실제 로봇의 질량 중심은 배터리·케이블·장착물 때문에 설계값과 다르므로, 특정 값에 맞추지 않고 범위 전체에 견디는 정책을 만든다.
+@configclass
+class AresH1WalkComRandomEnvCfg(AresH1WalkTurnEnvCfg):
+    """v43과 같고, 시작할 때 환경마다 몸통 질량 중심을 x·y ±1 cm 무작위로 옮긴 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        # Isaac Lab 기본 보행 설정의 base_com 이벤트(H1에서는 꺼져 있음)를 몸통에 켠다. 높이(z)는 바꾸지 않는다.
+        self.events.base_com = EventTerm(
+            func=mdp.randomize_rigid_body_com,
+            mode="startup",
+            params={
+                "asset_cfg": SceneEntityCfg("robot", body_names="torso_link"),
+                "com_range": {"x": (-0.01, 0.01), "y": (-0.01, 0.01), "z": (0.0, 0.0)},
+            },
+        )
+
+
+# 평가 전용 이벤트다. 지정한 몸체의 질량 중심 옆(y) 위치에 y_scale을 곱한다(-1이면 좌우 반전, 0이면 가운데).
+# 시작할 때 한 번만 적용하며, 바뀌기 전·후 값을 출력해 확인할 수 있게 한다.
+def scale_body_com_y(env, env_ids, asset_cfg: SceneEntityCfg, y_scale: float):
+    asset = env.scene[asset_cfg.name]
+    if env_ids is None:
+        env_ids = torch.arange(env.scene.num_envs, device=asset.device)
+    env_ids = env_ids.to(asset.device)
+    body_ids = torch.tensor(asset_cfg.body_ids, dtype=torch.int, device=asset.device)
+    coms = asset.data.body_com_pose_b.torch.clone()
+    before = coms[0, body_ids, 1].tolist()
+    coms[:, body_ids, 1] *= y_scale
+    asset.set_coms_index(coms=coms[env_ids[:, None], body_ids], body_ids=body_ids, env_ids=env_ids)
+    after = asset.data.body_com_pose_b.torch[0, body_ids, 1].tolist()
+    print(f"[ARES] {asset_cfg.body_names} 질량 중심 y: {before} -> {after}")
+
+
+# 환경 설정에 몸통 질량 중심 y 반전 이벤트를 붙인다. 몸통 질량 중심은 y = +2.8 mm(왼쪽)로 H1에서 유일한 좌우 비대칭이다.
+def add_torso_com_mirror(cfg) -> None:
+    cfg.events.torso_com_mirror = EventTerm(
+        func=scale_body_com_y,
+        mode="startup",
+        params={"asset_cfg": SceneEntityCfg("robot", body_names="torso_link"), "y_scale": -1.0},
+    )
+
+
+# 왼발 치우침 원인 확인용(학습 없이 기록만): v43 환경에서 몸통 질량 중심만 좌우로 뒤집는다.
+@configclass
+class AresH1WalkTurnComMirrorEnvCfg(AresH1WalkTurnEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        add_torso_com_mirror(self)
+
+
+# 왼발 치우침 원인 확인용(학습 없이 기록만): v48 환경(v46과 같음)에서 몸통 질량 중심만 좌우로 뒤집는다.
+@configclass
+class AresH1WalkCleanComMirrorEnvCfg(AresH1WalkCleanReferenceEnvCfg):
+    def __post_init__(self):
+        super().__post_init__()
+        add_torso_com_mirror(self)

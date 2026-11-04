@@ -4,7 +4,7 @@ import gymnasium as gym
 
 
 # 모든 ARES Task는 같은 Isaac Lab 환경 엔진과 기본 H1 Flat PPO 설정을 쓰고, 환경 설정만 다르다.
-def _register(task_id: str, env_cfg_entry_point: str) -> None:
+def _register(task_id: str, env_cfg_entry_point: str, rsl_rl_cfg_entry_point: str | None = None) -> None:
     gym.register(
         id=task_id,
         # reset(), step(), 보상 계산 등을 수행하는 Isaac Lab 환경 엔진
@@ -13,10 +13,11 @@ def _register(task_id: str, env_cfg_entry_point: str) -> None:
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": f"{__name__}.{env_cfg_entry_point}",
-            # 검증된 기본 H1 Flat용 PPO 신경망·학습 설정을 재사용한다.
+            # 따로 지정하지 않으면 Isaac Lab 기본 H1 Flat PPO 설정을 쓴다.
             "rsl_rl_cfg_entry_point": (
-                "isaaclab_tasks.core.velocity.config.h1.agents."
-                "rsl_rl_ppo_cfg:H1FlatPPORunnerCfg"
+                f"{__name__}.{rsl_rl_cfg_entry_point}"
+                if rsl_rl_cfg_entry_point
+                else "isaaclab_tasks.core.velocity.config.h1.agents.rsl_rl_ppo_cfg:H1FlatPPORunnerCfg"
             ),
             "default_agent": "rsl_rl",
         },
@@ -34,6 +35,40 @@ _register("ARES-H1-Walk-Speed-Range-v0", "experimental_env_cfg:AresH1WalkSpeedRa
 
 # v43 실험: v42 설정에서 목표 방향을 무작위로 바꿔 최대 ±0.4 rad/s로 돌아서는 보행
 _register("ARES-H1-Walk-Turn-v0", "experimental_env_cfg:AresH1WalkTurnEnvCfg")
+
+# v44 실험: v43 설정에서 hip_roll 축을 바로잡은 참조 파일만 사용
+_register("ARES-H1-Walk-Hip-Roll-Fixed-v0", "experimental_env_cfg:AresH1WalkHipRollFixedEnvCfg")
+
+# v45 실험: v43 설정에서 참조를 56프레임 짝수 루프로 바꾸고 위상 배율을 맞춤
+_register("ARES-H1-Walk-Even-Loop-v0", "experimental_env_cfg:AresH1WalkEvenLoopEnvCfg")
+
+# v46 실험: v43 설정에서 참조를 새 전처리로 만든 35_01 참조(56프레임)로 바꿈
+_register("ARES-H1-Walk-Clean-Reference-v0", "experimental_env_cfg:AresH1WalkCleanReferenceEnvCfg")
+
+# v47 실험: v43 환경 그대로, 좌우 거울 샘플을 함께 학습하는 대칭 PPO 설정
+_register(
+    "ARES-H1-Walk-Turn-Symmetric-v0",
+    "experimental_env_cfg:AresH1WalkTurnEnvCfg",
+    "agents_cfg:H1SymmetricPPORunnerCfg",
+)
+
+# v48 실험: 깨끗한 대칭 참조(v46 환경) + 대칭 PPO로 처음부터 학습
+_register(
+    "ARES-H1-Walk-Clean-Symmetric-v0",
+    "experimental_env_cfg:AresH1WalkCleanReferenceEnvCfg",
+    "agents_cfg:H1SymmetricPPORunnerCfg",
+)
+
+# v49 실험: v43 설정에서 몸통 질량 중심을 환경마다 x·y ±1 cm 무작위로 옮김
+_register("ARES-H1-Walk-Com-Random-v0", "experimental_env_cfg:AresH1WalkComRandomEnvCfg")
+
+# 평가 전용: 몸통 질량 중심 y를 좌우로 뒤집어 왼발 치우침 원인을 확인한다(v43 환경, v48 환경).
+_register("ARES-H1-Walk-Turn-Com-Mirror-v0", "experimental_env_cfg:AresH1WalkTurnComMirrorEnvCfg")
+_register(
+    "ARES-H1-Walk-Clean-Com-Mirror-v0",
+    "experimental_env_cfg:AresH1WalkCleanComMirrorEnvCfg",
+    "agents_cfg:H1SymmetricPPORunnerCfg",
+)
 
 # 이전 기준선 v34 (v37 대조군 포함). 비교용 재생·기록에 쓴다.
 _register("ARES-H1-Walk-Stance-Rhythm-v0", "experimental_env_cfg:AresH1WalkStanceRhythmEnvCfg")
