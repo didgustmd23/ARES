@@ -48,6 +48,16 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument("--fixed_lin_vel_x", type=float, default=None)
     parser.add_argument("--fixed_lin_vel_y", type=float, default=None)
     parser.add_argument("--fixed_ang_vel_z", type=float, default=None)
+
+    # 걷기 WALK_S초 → 정지 STAND_S초를 반복하는 명령 일정이다. 걷기 구간은 위의 고정 명령을 쓴다.
+    parser.add_argument(
+        "--stand_cycle",
+        type=float,
+        nargs=2,
+        default=None,
+        metavar=("WALK_S", "STAND_S"),
+    )
+
     parser.add_argument("--real-time", action="store_true")
     add_launcher_args(parser)
     return parser.parse_known_args()
@@ -158,6 +168,24 @@ def create_row(
     return row
 
 
+# 걷기·정지 반복 일정에 맞춰 첫 번째 환경의 속도 명령을 바꾼다.
+# 정지 구간은 Isaac Lab의 정지 환경 표시(is_standing_env)를 켜서, 명령 갱신 때 속도·회전이 모두 0이 되게 한다.
+# 정지 중 0으로 지워진 전진·옆 속도는 걷기 구간으로 돌아올 때 다시 넣는다(회전은 목표 방향에서 매 스텝 다시 계산된다).
+def apply_stand_cycle(base_env, step: int, cycle: list[float], walk_command: tuple[float, float]) -> None:
+    walk_s, stand_s = cycle
+    time_in_cycle = (step * base_env.step_dt) % (walk_s + stand_s)
+    standing = time_in_cycle >= walk_s
+
+    term = base_env.command_manager.get_term("base_velocity")
+    term.is_standing_env[0] = standing
+
+    if standing:
+        term.vel_command_b[0, :] = 0.0
+    else:
+        term.vel_command_b[0, 0] = walk_command[0]
+        term.vel_command_b[0, 1] = walk_command[1]
+
+
 def main() -> None:
     args, hydra_overrides = parse_args()
     if args.num_envs != 1:
@@ -192,6 +220,13 @@ def main() -> None:
         command_ranges.lin_vel_y = (args.fixed_lin_vel_y, args.fixed_lin_vel_y)
     if args.fixed_ang_vel_z is not None:
         command_ranges.ang_vel_z = (args.fixed_ang_vel_z, args.fixed_ang_vel_z)
+
+    # 기록 중에는 명령이 무작위로 정지로 바뀌지 않게 한다. 정지는 --stand_cycle 일정으로만 준다.
+    # (v50부터 학습 설정의 정지 비율이 20%라, 그대로 두면 고정 명령 기록에도 정지가 섞인다.)
+    env_cfg.commands.base_velocity.rel_standing_envs = 0.0
+
+    if args.stand_cycle is not None and args.fixed_lin_vel_x is None:
+        raise ValueError("--stand_cycle은 걷기 구간 속도를 위해 --fixed_lin_vel_x와 함께 써야 합니다.")
 
     # 출력 경로를 지정하지 않으면 실행 시각이 포함된 기본 CSV 파일을 만든다.
     output_path = args.output
@@ -236,6 +271,16 @@ def main() -> None:
 
                 for step in range(args.max_steps):
                     start_time = time.perf_counter()
+
+                    # 정지 일정이 있으면 이번 스텝이 걷기 구간인지 정지 구간인지 정해 명령에 반영한다.
+                    if args.stand_cycle is not None:
+                        apply_stand_cycle(
+                            env.unwrapped,
+                            step,
+                            args.stand_cycle,
+                            walk_command=(args.fixed_lin_vel_x, args.fixed_lin_vel_y or 0.0),
+                        )
+
                     with torch.inference_mode():
                         action = policy(obs)
 

@@ -35,6 +35,11 @@ TURN_RECORDS = (
     ("turn L", "gait_turn_left_0p3_physx.csv"),
     ("turn R", "gait_turn_right_0p3_physx.csv"),
 )
+# 걷기 5초 → 정지 5초 반복 기록이다(record_gait_suite.ps1 -Stand).
+STAND_RECORDS = (
+    ("stand s42", "gait_stand_cycle_0p8_physx.csv"),
+    ("stand s43", "gait_stand_cycle_0p8_physx_seed43.csv"),
+)
 
 
 # ---- 판정 기준 ----
@@ -58,6 +63,16 @@ EARLY_WARNING_INCREASE = 0.01
 # 2) 좌우 균형 지표가 회귀 기준의 이 비율 이상이면 '기준 근접'으로 경보한다.
 NEAR_LIMIT_RATIO = 0.8
 NEAR_LIMIT_KEYS = ("stance_diff", "gap_pp", "step_sd")
+
+# 정지 기준(v50에서 처음 쓰는 잠정값)이다. 정지 명령 후 STAND_SETTLE_S초가 지난 '안정 구간'을 본다.
+STAND_SETTLE_S = 1.5
+STAND_GATES = {
+    "resets": 0,             # 넘어짐 0
+    "stop_time": 1.5,        # 정지 명령 후 마지막 착지까지 걸린 시간(s) 평균
+    "settled_liftoffs": 0.5, # 안정 구간의 발 떼기 횟수(정지 1번당 평균)
+    "settled_both_pct": 90,  # 안정 구간에서 두 발이 모두 닿아 있는 비율(%) — 이 값 이상이어야 통과
+    "settled_speed": 0.05,   # 안정 구간의 평균 수평 속도 크기(m/s)
+}
 
 
 # ---- 기록 읽기와 보행 지표 계산 ----
@@ -248,6 +263,148 @@ def print_early_warnings(straight: list[tuple[str, str, dict[str, float]]], base
         print(f"{run:12} 평균 지지 시간 차이 {value:.3f} s  {status}")
 
 
+# ---- 정지 기록 분석 ----
+
+# 값이 True인 구간을 (시작, 끝) 스텝 목록으로 돌려준다. 끝은 포함하지 않는다.
+def true_segments(mask: np.ndarray) -> list[tuple[int, int]]:
+    edges = np.diff(np.r_[0, mask.astype(int), 0])
+    starts = np.where(edges == 1)[0]
+    ends = np.where(edges == -1)[0]
+    return list(zip(starts, ends))
+
+
+# 발 접촉 배열에서 발을 뗀 스텝과 착지한 스텝을 구한다.
+def liftoffs_and_touchdowns(contact: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    change = np.diff(contact.astype(int))
+    liftoffs = np.where(change == -1)[0] + 1
+    touchdowns = np.where(change == 1)[0] + 1
+    return liftoffs, touchdowns
+
+
+# 걷기·정지 반복 기록 하나를 분석한다. 정지 구간마다 멈추는 과정과, 다시 걷기 시작할 때의 첫 발을 본다.
+def stand_metrics(record: dict[str, np.ndarray]) -> dict[str, float]:
+    contacts = {
+        "L": record["contact_left_ankle_link"] > 0.5,
+        "R": record["contact_right_ankle_link"] > 0.5,
+    }
+    events = {side: liftoffs_and_touchdowns(contact) for side, contact in contacts.items()}
+
+    command_speed = np.hypot(record["command_lin_vel_x"], record["command_lin_vel_y"])
+    base_speed = np.hypot(record["base_lin_vel_x"], record["base_lin_vel_y"])
+    standing = command_speed < 0.06
+
+    # 기록 첫 구간이 정지로 시작하거나, 기록 끝에서 정지 중에 잘린 구간은 뺀다.
+    segments = [(start, end) for start, end in true_segments(standing) if start > 0 and end < len(standing)]
+    settle_steps = int(STAND_SETTLE_S / DT)
+
+    stop_times = []
+    settled_liftoffs = []
+    settled_both = []
+    settled_speed = []
+    last_foot = {"L": 0, "R": 0}
+    first_foot = {"L": 0, "R": 0}
+
+    for start, end in segments:
+        settled = slice(start + settle_steps, end)
+
+        # 1) 정지 명령 후 마지막 착지 시점: 그 뒤로는 두 발이 계속 땅에 있다고 본다.
+        last_touchdowns = {}
+        for side, (_, touchdowns) in events.items():
+            inside = touchdowns[(touchdowns >= start) & (touchdowns < end)]
+            if len(inside) > 0:
+                last_touchdowns[side] = inside[-1]
+
+        if last_touchdowns:
+            final_side = max(last_touchdowns, key=last_touchdowns.get)
+            last_foot[final_side] += 1
+            stop_times.append((last_touchdowns[final_side] - start) * DT)
+        else:
+            stop_times.append(0.0)
+
+        # 2) 안정 구간: 발 떼기 횟수, 두 발 지지 비율, 미끄러짐 속도
+        liftoff_count = 0
+        for liftoffs, _ in events.values():
+            liftoff_count += int(((liftoffs >= settled.start) & (liftoffs < end)).sum())
+        settled_liftoffs.append(liftoff_count)
+
+        both = contacts["L"][settled] & contacts["R"][settled]
+        settled_both.append(both.mean() * 100)
+        settled_speed.append(base_speed[settled].mean())
+
+        # 3) 다시 걷기 시작할 때 먼저 뗀 발
+        first_liftoffs = {}
+        for side, (liftoffs, _) in events.items():
+            after = liftoffs[liftoffs >= end]
+            if len(after) > 0:
+                first_liftoffs[side] = after[0]
+        if first_liftoffs:
+            first_side = min(first_liftoffs, key=first_liftoffs.get)
+            first_foot[first_side] += 1
+
+    return {
+        "resets": float((np.diff(record["sim_time_s"]) < 0).sum()),
+        "stops": float(len(segments)),
+        "stop_time": float(np.mean(stop_times)),
+        "settled_liftoffs": float(np.mean(settled_liftoffs)),
+        "settled_both_pct": float(np.mean(settled_both)),
+        "settled_speed": float(np.mean(settled_speed)),
+        "last_foot_L": float(last_foot["L"]),
+        "last_foot_R": float(last_foot["R"]),
+        "first_foot_L": float(first_foot["L"]),
+        "first_foot_R": float(first_foot["R"]),
+    }
+
+
+# 정지 기준 위반 항목 이름을 돌려준다. 두 발 지지 비율만 '이상'이어야 통과다.
+def stand_gate_failures(metrics: dict[str, float]) -> list[str]:
+    failures = []
+    for name, limit in STAND_GATES.items():
+        if name == "settled_both_pct":
+            failed = metrics[name] < limit
+        else:
+            failed = metrics[name] > limit
+        if failed:
+            failures.append(name)
+    return failures
+
+
+# 정지 기록이 있는 실행마다 정지 지표 표, 정지 기준 판정, 마지막 발·첫 발 좌우 횟수를 출력한다.
+def report_stand(runs: dict[str, Path]) -> None:
+    columns = []
+    for label, file_name in STAND_RECORDS:
+        for name, folder in runs.items():
+            path = folder / file_name
+            if path.is_file():
+                columns.append((f"{name}@{label}", stand_metrics(load(path))))
+    if not columns:
+        return
+
+    print("\n=== 정지 기록 (걷기 0.8 m/s 5초 → 정지 5초 반복) ===")
+    print_table(columns, list(columns[0][1]))
+
+    print(
+        f"\n=== 정지 기준 (넘어짐 0, 멈추는 시간 ≤{STAND_GATES['stop_time']} s, "
+        f"안정 구간 발 떼기 ≤{STAND_GATES['settled_liftoffs']}회, "
+        f"두 발 지지 ≥{STAND_GATES['settled_both_pct']}%, 미끄러짐 ≤{STAND_GATES['settled_speed']} m/s) ==="
+    )
+    for title, metrics in columns:
+        failures = stand_gate_failures(metrics)
+        verdict = "통과" if not failures else "미달: " + ", ".join(failures)
+        print(f"{title:22} {verdict}")
+
+    # 마지막으로 딛는 발과 다시 출발하는 첫 발이 한쪽으로 몰리는지 실행별로 합쳐 본다.
+    print("\n=== 정지·출발 발 좌우 횟수 (실행별 합계) ===")
+    for name in runs:
+        rows = [metrics for title, metrics in columns if title.startswith(f"{name}@")]
+        if not rows:
+            continue
+        last_l = sum(m["last_foot_L"] for m in rows)
+        last_r = sum(m["last_foot_R"] for m in rows)
+        first_l = sum(m["first_foot_L"] for m in rows)
+        first_r = sum(m["first_foot_R"] for m in rows)
+        print(f"{name:12} 마지막 착지 L {last_l:.0f} : R {last_r:.0f}   출발 첫 발 L {first_l:.0f} : R {first_r:.0f}")
+
+
 # ---- 입력 해석과 출력 ----
 
 # 실행 이름=폴더 인자를 해석한다.
@@ -370,6 +527,9 @@ def main() -> None:
 
     # 2) 회전 기록: 회전 속도 추종과 좌·우회전 거울 대칭
     report_turns(runs)
+
+    # 3) 정지 기록: 멈추는 과정, 서 있는 동안의 안정성, 정지·출발 발 좌우
+    report_stand(runs)
 
 
 if __name__ == "__main__":

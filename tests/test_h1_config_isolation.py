@@ -31,6 +31,7 @@ EXPECTED_TASKS = {
     "ARES-H1-Walk-Turn-Symmetric-v0": "experimental_env_cfg:AresH1WalkTurnEnvCfg",
     "ARES-H1-Walk-Clean-Symmetric-v0": "experimental_env_cfg:AresH1WalkCleanReferenceEnvCfg",
     "ARES-H1-Walk-Com-Random-v0": "experimental_env_cfg:AresH1WalkComRandomEnvCfg",
+    "ARES-H1-Walk-Stand-v0": "experimental_env_cfg:AresH1WalkStandEnvCfg",
     "ARES-H1-Walk-Turn-Com-Mirror-v0":"experimental_env_cfg:AresH1WalkTurnComMirrorEnvCfg",
     "ARES-H1-Walk-Clean-Com-Mirror-v0": "experimental_env_cfg:AresH1WalkCleanComMirrorEnvCfg",
     "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
@@ -222,6 +223,32 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertEqual(term["mode"], "startup")
         self.assertEqual(term["params"]["asset_cfg"]["body_names"], "torso_link")
         self.assertEqual(term["params"]["com_range"], {"x": (-0.01, 0.01), "y": (-0.01, 0.01), "z": (0.0, 0.0)})
+
+    # v50은 v43과 정지 명령 비율, 서 있기 보상 2개만 다르다.
+    def test_v50_stand_config(self):
+        v50 = experiments.AresH1WalkStandEnvCfg()
+        v43 = experiments.AresH1WalkTurnEnvCfg()
+
+        # 명령: 정지 비율만 다르다.
+        self.assertEqual(v43.commands.base_velocity.rel_standing_envs, 0.02)
+        self.assertEqual(v50.commands.base_velocity.rel_standing_envs, 0.2)
+        v50_commands = v50.commands.to_dict()
+        v43_commands = v43.commands.to_dict()
+        v50_commands["base_velocity"].pop("rel_standing_envs")
+        v43_commands["base_velocity"].pop("rel_standing_envs")
+        self.assertEqual(v50_commands, v43_commands)
+
+        # 보상: 서 있기 보상 2개만 추가됐다.
+        rewards = v50.rewards.to_dict()
+        stand_pose = rewards.pop("stand_still_leg_pose")
+        stand_feet = rewards.pop("stand_both_feet_contact")
+        self.assertEqual(rewards, v43.rewards.to_dict())
+        self.assertEqual(stand_pose["weight"], -0.4)
+        self.assertEqual(stand_feet["weight"], 0.5)
+
+        # 참조와 이벤트는 그대로다.
+        self.assertEqual(v50.reference_motion_path, v43.reference_motion_path)
+        self.assertEqual(v50.events.to_dict(), v43.events.to_dict())
 
     # 질량 중심 반전 평가 환경은 원래 환경과 이벤트 하나(torso_com_mirror)만 다르다.
     def test_com_mirror_eval_config(self):

@@ -62,6 +62,9 @@ _register(
 # v49 실험: v43 설정에서 몸통 질량 중심을 환경마다 x·y ±1 cm 무작위로 옮김
 _register("ARES-H1-Walk-Com-Random-v0", "experimental_env_cfg:AresH1WalkComRandomEnvCfg")
 
+# v50 실험: v43 설정에서 정지 명령 20%와 정지 중 서 있기 보상(기본 다리 자세, 두 발 지지)
+_register("ARES-H1-Walk-Stand-v0", "experimental_env_cfg:AresH1WalkStandEnvCfg")
+
 # 평가 전용: 몸통 질량 중심 y를 좌우로 뒤집어 왼발 치우침 원인을 확인한다(v43 환경, v48 환경).
 _register("ARES-H1-Walk-Turn-Com-Mirror-v0", "experimental_env_cfg:AresH1WalkTurnComMirrorEnvCfg")
 _register(

@@ -6,8 +6,10 @@ import torch
 
 from isaaclab.envs import mdp
 from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
+from isaaclab_tasks.core.velocity import mdp as velocity_mdp
 
 from .flat_env_cfg import AresH1WalkV19EnvCfg, AresH1WalkV39EnvCfg, stance_rhythm_reward_term
 from .reference_motion import SYMMETRIC_REFERENCE_MOTION_PATH, set_reference_motion
@@ -180,3 +182,70 @@ class AresH1WalkCleanComMirrorEnvCfg(AresH1WalkCleanReferenceEnvCfg):
     def __post_init__(self):
         super().__post_init__()
         add_torso_com_mirror(self)
+
+
+# ---- v50 정지 ----
+
+# 정지 명령으로 보는 전진·옆 속도 크기 상한이다. 걷기 명령은 0.6 m/s 이상이라 겹치지 않는다.
+STAND_COMMAND_THRESHOLD = 0.06
+
+# H1 다리 관절 이름 패턴(엉덩이 3개, 무릎, 발목)이다.
+LEG_JOINT_PATTERNS = [".*_hip_yaw", ".*_hip_roll", ".*_hip_pitch", ".*_knee", ".*_ankle"]
+
+
+# 정지 명령일 때 두 발이 모두 땅에 닿아 있으면 1, 아니면 0을 준다. 제자리걸음 대신 두 발로 서게 한다.
+def stand_both_feet_contact_reward(
+    env,
+    command_name: str,
+    sensor_cfg: SceneEntityCfg,
+    command_threshold: float,
+) -> torch.Tensor:
+    # 두 발의 현재 접촉 여부
+    contact_sensor = env.scene.sensors[sensor_cfg.name]
+    contact_time = contact_sensor.data.current_contact_time.torch[:, sensor_cfg.body_ids]
+    both_feet = torch.all(contact_time > 0.0, dim=1)
+
+    # 정지 명령인 환경만 보상한다.
+    command = env.command_manager.get_command(command_name)
+    standing = torch.linalg.norm(command[:, :2], dim=1) < command_threshold
+
+    return (both_feet & standing).float()
+
+
+# v50 정지 실험이다. v43 설정에서 정지 명령 비율을 2% → 20%로 늘리고, 정지 중 서 있기 보상 2개를 더한다.
+# 참조 위상·참조 목표 관측은 바꾸지 않는다(정지 중 참조 처리는 v51에서 따로 본다).
+@configclass
+class AresH1WalkStandEnvCfg(AresH1WalkTurnEnvCfg):
+    """v43과 같고, 20%의 명령이 정지(속도·회전 0)이며 정지 중 기본 다리 자세와 두 발 지지를 보상하는 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        # 명령은 10초마다 다시 뽑으므로, 걷기→정지·정지→걷기 전환이 학습 중 자연스럽게 생긴다.
+        self.commands.base_velocity.rel_standing_envs = 0.2
+
+        # 정지 중 다리 관절이 기본 자세에서 벗어난 만큼 감점한다(Isaac Lab Digit 설정과 같은 가중치).
+        self.rewards.stand_still_leg_pose = RewTerm(
+            func=velocity_mdp.stand_still_joint_deviation_l1,
+            weight=-0.4,
+            params={
+                "command_name": "base_velocity",
+                "command_threshold": STAND_COMMAND_THRESHOLD,
+                "asset_cfg": SceneEntityCfg("robot", joint_names=LEG_JOINT_PATTERNS),
+            },
+        )
+
+        # 정지 중 두 발이 모두 땅에 닿아 있으면 보상한다.
+        self.rewards.stand_both_feet_contact = RewTerm(
+            func=stand_both_feet_contact_reward,
+            weight=0.5,
+            params={
+                "command_name": "base_velocity",
+                "sensor_cfg": SceneEntityCfg(
+                    "contact_forces",
+                    body_names=["left_ankle_link", "right_ankle_link"],
+                    preserve_order=True,
+                ),
+                "command_threshold": STAND_COMMAND_THRESHOLD,
+            },
+        )
