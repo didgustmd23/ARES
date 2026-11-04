@@ -135,14 +135,24 @@ class AresH1WalkComRandomEnvCfg(AresH1WalkTurnEnvCfg):
 # 시작할 때 한 번만 적용하며, 바뀌기 전·후 값을 출력해 확인할 수 있게 한다.
 def scale_body_com_y(env, env_ids, asset_cfg: SceneEntityCfg, y_scale: float):
     asset = env.scene[asset_cfg.name]
+
+    # 적용할 환경과 몸체 번호를 정한다. 시작 이벤트는 env_ids 없이 불릴 수 있다.
     if env_ids is None:
         env_ids = torch.arange(env.scene.num_envs, device=asset.device)
     env_ids = env_ids.to(asset.device)
     body_ids = torch.tensor(asset_cfg.body_ids, dtype=torch.int, device=asset.device)
+
+    # 현재 질량 중심(위치 + 방향)을 복사해 y 위치만 바꾼다.
     coms = asset.data.body_com_pose_b.torch.clone()
     before = coms[0, body_ids, 1].tolist()
     coms[:, body_ids, 1] *= y_scale
-    asset.set_coms_index(coms=coms[env_ids[:, None], body_ids], body_ids=body_ids, env_ids=env_ids)
+
+    # 물리 엔진에 적용하고, 바뀐 값을 다시 읽어 출력한다.
+    asset.set_coms_index(
+        coms=coms[env_ids[:, None], body_ids],
+        body_ids=body_ids,
+        env_ids=env_ids,
+    )
     after = asset.data.body_com_pose_b.torch[0, body_ids, 1].tolist()
     print(f"[ARES] {asset_cfg.body_names} 질량 중심 y: {before} -> {after}")
 
