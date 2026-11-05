@@ -249,3 +249,18 @@ class AresH1WalkStandEnvCfg(AresH1WalkTurnEnvCfg):
                 "command_threshold": STAND_COMMAND_THRESHOLD,
             },
         )
+
+
+# ---- v51 정지 비율 10% ----
+
+
+# v51 실험이다. v50 설정에서 정지 명령 비율만 20% → 10%로 줄인다.
+# v50은 정지에 성공했지만 걷기 회귀가 생겼으므로, 걷기 학습 시간을 되돌려 회귀가 줄어드는지 본다.
+@configclass
+class AresH1WalkStandTenEnvCfg(AresH1WalkStandEnvCfg):
+    """v50과 같고, 정지 명령 비율만 10%인 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        self.commands.base_velocity.rel_standing_envs = 0.1

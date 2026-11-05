@@ -65,6 +65,9 @@ _register("ARES-H1-Walk-Com-Random-v0", "experimental_env_cfg:AresH1WalkComRando
 # v50 실험: v43 설정에서 정지 명령 20%와 정지 중 서 있기 보상(기본 다리 자세, 두 발 지지)
 _register("ARES-H1-Walk-Stand-v0", "experimental_env_cfg:AresH1WalkStandEnvCfg")
 
+# v51 실험: v50 설정에서 정지 명령 비율만 20% → 10%
+_register("ARES-H1-Walk-Stand-Ten-v0", "experimental_env_cfg:AresH1WalkStandTenEnvCfg")
+
 # 평가 전용: 몸통 질량 중심 y를 좌우로 뒤집어 왼발 치우침 원인을 확인한다(v43 환경, v48 환경).
 _register("ARES-H1-Walk-Turn-Com-Mirror-v0", "experimental_env_cfg:AresH1WalkTurnComMirrorEnvCfg")
 _register(

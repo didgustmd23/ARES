@@ -32,6 +32,7 @@ EXPECTED_TASKS = {
     "ARES-H1-Walk-Clean-Symmetric-v0": "experimental_env_cfg:AresH1WalkCleanReferenceEnvCfg",
     "ARES-H1-Walk-Com-Random-v0": "experimental_env_cfg:AresH1WalkComRandomEnvCfg",
     "ARES-H1-Walk-Stand-v0": "experimental_env_cfg:AresH1WalkStandEnvCfg",
+    "ARES-H1-Walk-Stand-Ten-v0": "experimental_env_cfg:AresH1WalkStandTenEnvCfg",
     "ARES-H1-Walk-Turn-Com-Mirror-v0":"experimental_env_cfg:AresH1WalkTurnComMirrorEnvCfg",
     "ARES-H1-Walk-Clean-Com-Mirror-v0": "experimental_env_cfg:AresH1WalkCleanComMirrorEnvCfg",
     "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
@@ -249,6 +250,23 @@ class H1ConfigIsolationTests(unittest.TestCase):
         # 참조와 이벤트는 그대로다.
         self.assertEqual(v50.reference_motion_path, v43.reference_motion_path)
         self.assertEqual(v50.events.to_dict(), v43.events.to_dict())
+
+    # v51은 v50과 정지 명령 비율(0.2 → 0.1)만 다르다.
+    def test_v51_stand_ten_config(self):
+        v51 = experiments.AresH1WalkStandTenEnvCfg()
+        v50 = experiments.AresH1WalkStandEnvCfg()
+
+        self.assertEqual(v51.commands.base_velocity.rel_standing_envs, 0.1)
+
+        v51_commands = v51.commands.to_dict()
+        v50_commands = v50.commands.to_dict()
+        v51_commands["base_velocity"].pop("rel_standing_envs")
+        v50_commands["base_velocity"].pop("rel_standing_envs")
+        self.assertEqual(v51_commands, v50_commands)
+
+        self.assertEqual(v51.rewards.to_dict(), v50.rewards.to_dict())
+        self.assertEqual(v51.events.to_dict(), v50.events.to_dict())
+        self.assertEqual(v51.reference_motion_path, v50.reference_motion_path)
 
     # 질량 중심 반전 평가 환경은 원래 환경과 이벤트 하나(torso_com_mirror)만 다르다.
     def test_com_mirror_eval_config(self):
