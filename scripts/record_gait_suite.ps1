@@ -58,6 +58,7 @@ foreach ($c in $cases) {
 }
 
 # 걷기·정지 반복 기록 (기록 seed, 파일 이름). 3000스텝(60초)에 정지가 6번 들어가고, 기록 끝에서 잘리는 마지막 정지를 뺀 5번을 분석한다.
+# 학습 에피소드 길이(20초)로는 20초마다 시간 초과 리셋이 나므로, 이 기록에만 에피소드 길이를 70초로 늘린다.
 if ($Stand) {
     $standCases = @(
         @(42, "gait_stand_cycle_0p8_physx.csv"),
@@ -67,7 +68,7 @@ if ($Stand) {
         Write-Host "[기록] 걷기 0.8 m/s 5초 / 정지 5초 반복, seed $($c[0]) -> $($c[1])"
         C:\isaacsim\python.bat .\scripts\record_h1_gait.py --task $Task --checkpoint $model `
             --seed $c[0] --fixed_lin_vel_x 0.8 --fixed_lin_vel_y 0.0 --fixed_ang_vel_z 0.0 `
-            --stand_cycle 5 5 --max_steps 3000 `
+            --stand_cycle 5 5 --max_steps 3000 --episode_length_s 70 `
             --output (Join-Path $OutDir $c[1]) physics=isaacsim_physx
         if ($LASTEXITCODE -ne 0) { throw "기록 실패: $($c[1])" }
     }

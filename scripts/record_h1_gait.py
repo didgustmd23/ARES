@@ -28,6 +28,19 @@ SOURCE_DIR = PROJECT_ROOT / "source"
 if str(SOURCE_DIR) not in sys.path:
     sys.path.insert(0, str(SOURCE_DIR))
 
+# 시뮬레이터 없이 테스트하는 순수 보조 함수(같은 scripts 폴더)
+from gait_recording_utils import (  # noqa: E402
+    RECORD_SCHEMA,
+    apply_record_episode_length,
+    apply_stand_cycle,
+    fired_termination_terms,
+    observation_recompute_issues,
+    recompute_policy_observations,
+    stand_cycle_is_standing,
+    transition_end_flags,
+    validate_record_every,
+)
+
 
 # Isaac Lab ProxyArray와 일반 torch.Tensor를 같은 방식으로 읽는다.
 def as_tensor(value) -> torch.Tensor:
@@ -58,6 +71,10 @@ def parse_args() -> tuple[argparse.Namespace, list[str]]:
         metavar=("WALK_S", "STAND_S"),
     )
 
+    # 정지 일정 기록에서만 쓰는 기록용 에피소드 길이(초)다. 기록 도중 시간 초과 리셋을 막는다.
+    # 학습 설정은 바꾸지 않고 이번 기록 실행에만 적용한다.
+    parser.add_argument("--episode_length_s", type=float, default=None)
+
     parser.add_argument("--real-time", action="store_true")
     add_launcher_args(parser)
     return parser.parse_known_args()
@@ -78,6 +95,10 @@ def create_fieldnames(
     reference_joint_names: list[str],
 ) -> list[str]:
     fields = [
+        # 기록 형식 번호(gait_recording_utils.RECORD_SCHEMA). 비교 도구가 종료 정보 유무를 이것으로 판단한다.
+        "record_schema",
+        # 이번 기록에 실제로 쓴 에피소드 길이(초)다. 시간 초과 조건을 기록마다 추적한다.
+        "episode_length_s",
         "step",
         "sim_time_s",
         "command_lin_vel_x",
@@ -91,6 +112,15 @@ def create_fieldnames(
         "base_ang_vel_z",
         # 현재 정책이 비교하는 리타게팅 참조 모션의 프레임 번호를 남긴다.
         "reference_frame",
+        # 이 행의 상태에서 이 행의 action으로 진행한 transition(t → t+1)의 종료 정보다(record_every = 1 전용).
+        # episode_done: 종료·리셋 여부(0/1). 1이면 다음 행은 리셋된 새 에피소드의 첫 상태다.
+        # episode_terminated: time_out이 아닌 종료(Isaac Lab reset_terminated). 넘어짐과 같은 뜻은 아니다.
+        # episode_time_out: 에피소드 시간 초과 여부. 읽지 못하면 -1이다.
+        # episode_end_terms: 켜진 종료 항목 이름(예: base_contact, time_out, "|"로 연결). 모르면 unknown.
+        "episode_done",
+        "episode_terminated",
+        "episode_time_out",
+        "episode_end_terms",
     ]
     fields += [f"joint_pos_{name}" for name in joint_names]
     fields += [f"joint_vel_{name}" for name in joint_names]
@@ -134,8 +164,10 @@ def create_row(
     contact_time = as_tensor(contact_sensor.data.current_contact_time)[0, contact_ids].detach().cpu().tolist()
     air_time = as_tensor(contact_sensor.data.current_air_time)[0, contact_ids].detach().cpu().tolist()
 
-    row: dict[str, float | int] = {
+    row: dict[str, float | int | str] = {
+        "record_schema": RECORD_SCHEMA,
         "step": step,
+        # 기록 시작부터의 시간이다. 에피소드가 리셋돼도 줄지 않으므로 리셋 판별에는 episode_done을 쓴다.
         "sim_time_s": step * step_dt,
         "command_lin_vel_x": float(command[0]),
         "command_lin_vel_y": float(command[1]),
@@ -147,6 +179,11 @@ def create_row(
         "base_ang_vel_y": float(base_ang_vel[1]),
         "base_ang_vel_z": float(base_ang_vel[2]),
         "reference_frame": reference_frame,
+        # 종료 정보는 env.step 뒤에 episode_end_flags 결과로 채운다.
+        "episode_done": 0,
+        "episode_terminated": 0,
+        "episode_time_out": 0,
+        "episode_end_terms": "",
     }
     row.update({f"joint_pos_{name}": float(value) for name, value in zip(joint_names, joint_pos, strict=True)})
     row.update({f"joint_vel_{name}": float(value) for name, value in zip(joint_names, joint_vel, strict=True)})
@@ -168,22 +205,18 @@ def create_row(
     return row
 
 
-# 걷기·정지 반복 일정에 맞춰 첫 번째 환경의 속도 명령을 바꾼다.
-# 정지 구간은 Isaac Lab의 정지 환경 표시(is_standing_env)를 켜서, 명령 갱신 때 속도·회전이 모두 0이 되게 한다.
-# 정지 중 0으로 지워진 전진·옆 속도는 걷기 구간으로 돌아올 때 다시 넣는다(회전은 목표 방향에서 매 스텝 다시 계산된다).
-def apply_stand_cycle(base_env, step: int, cycle: list[float], walk_command: tuple[float, float]) -> None:
-    walk_s, stand_s = cycle
-    time_in_cycle = (step * base_env.step_dt) % (walk_s + stand_s)
-    standing = time_in_cycle >= walk_s
-
-    term = base_env.command_manager.get_term("base_velocity")
-    term.is_standing_env[0] = standing
-
-    if standing:
-        term.vel_command_b[0, :] = 0.0
-    else:
-        term.vel_command_b[0, 0] = walk_command[0]
-        term.vel_command_b[0, 1] = walk_command[1]
+# 방금 진행한 env.step 한 번의 종료 정보를 읽는다(첫 번째 환경).
+# Isaac Lab 관리형 환경은 step 안에서 종료 조건을 계산해 reset_terminated·reset_time_outs와
+# 종료 관리자의 항목별 값에 남긴 뒤 리셋한다. 이 값들은 다음 step의 종료 계산 전까지 유지되므로
+# step 직후에 읽으면 이번 transition의 종료 원인이다. 읽지 못한 값은 -1(unknown)로 남긴다.
+def episode_end_flags(base_env, dones) -> dict[str, int | str]:
+    termination_manager = getattr(base_env, "termination_manager", None)
+    return transition_end_flags(
+        done=dones,
+        terminated=getattr(base_env, "reset_terminated", None),
+        time_out=getattr(base_env, "reset_time_outs", None),
+        fired_terms=fired_termination_terms(termination_manager),
+    )
 
 
 def main() -> None:
@@ -192,6 +225,8 @@ def main() -> None:
         raise ValueError("보행 분석 CSV는 한 환경만 기록합니다. --num_envs 1을 사용하세요.")
     if args.max_steps <= 0 or args.record_every <= 0:
         raise ValueError("--max_steps와 --record_every는 1 이상의 정수여야 합니다.")
+    # 종료 횟수를 정확히 남기기 위해 모든 transition을 기록한다(출력 파일·시뮬레이션 시작 전에 확인).
+    validate_record_every(args.record_every)
     if not args.checkpoint.is_file():
         raise FileNotFoundError(f"체크포인트를 찾을 수 없습니다: {args.checkpoint}")
 
@@ -228,6 +263,24 @@ def main() -> None:
     if args.stand_cycle is not None and args.fixed_lin_vel_x is None:
         raise ValueError("--stand_cycle은 걷기 구간 속도를 위해 --fixed_lin_vel_x와 함께 써야 합니다.")
 
+    # 기록용 에피소드 길이: 정지 일정 기록에만 적용하고, 기록 중 시간 초과가 예정되면 거절한다.
+    step_dt = env_cfg.sim.dt * env_cfg.decimation
+    episode_length_s = apply_record_episode_length(
+        env_cfg,
+        args.episode_length_s,
+        args.stand_cycle,
+        args.max_steps,
+        step_dt,
+    )
+
+    # 정지 일정은 명령을 바꾼 뒤 관측을 다시 계산한다. 잡음·이력·지연이 있으면 안전하지 않아 거절한다.
+    if args.stand_cycle is not None:
+        issues = observation_recompute_issues(env_cfg.observations.to_dict())
+        if issues:
+            raise ValueError(
+                "--stand_cycle 관측 재계산이 안전하지 않은 설정입니다: " + ", ".join(issues)
+            )
+
     # 출력 경로를 지정하지 않으면 실행 시각이 포함된 기본 CSV 파일을 만든다.
     output_path = args.output
     if output_path is None:
@@ -262,6 +315,8 @@ def main() -> None:
 
         print(f"[INFO] 체크포인트: {args.checkpoint}")
         print(f"[INFO] 기록 스텝: {args.max_steps}개, 간격: {args.record_every}스텝")
+        record_s = args.max_steps * env.unwrapped.step_dt
+        print(f"[INFO] 기록 시간: {record_s:g} s, 에피소드 길이: {episode_length_s:g} s")
         print(f"[INFO] CSV 저장 위치: {output_path}")
 
         try:
@@ -269,60 +324,64 @@ def main() -> None:
                 writer = csv.DictWriter(csv_file, fieldnames=fieldnames)
                 writer.writeheader()
 
+                command_term = env.unwrapped.command_manager.get_term("base_velocity")
+                walk_command = (args.fixed_lin_vel_x, args.fixed_lin_vel_y or 0.0)
+
                 for step in range(args.max_steps):
                     start_time = time.perf_counter()
 
-                    # 정지 일정이 있으면 이번 스텝이 걷기 구간인지 정지 구간인지 정해 명령에 반영한다.
+                    # 정지 일정이 있으면 이번 스텝의 명령을 정하고, 정책이 그 명령을 보도록 관측을 다시 만든다.
                     if args.stand_cycle is not None:
-                        apply_stand_cycle(
-                            env.unwrapped,
-                            step,
-                            args.stand_cycle,
-                            walk_command=(args.fixed_lin_vel_x, args.fixed_lin_vel_y or 0.0),
-                        )
+                        standing = stand_cycle_is_standing(step, env.unwrapped.step_dt, args.stand_cycle)
+                        with torch.inference_mode():
+                            apply_stand_cycle(command_term, standing, walk_command)
+                            obs = recompute_policy_observations(env.unwrapped, env)
 
                     with torch.inference_mode():
                         action = policy(obs)
 
                     # 환경을 진행하기 전에 현재 상태와 그 상태에서 계산한 행동을 같은 시점으로 기록한다.
-                    if step % args.record_every == 0:
-                        command = env.unwrapped.command_manager.get_command("base_velocity")[0]
-                        # 보상 계산과 같은 위상의 참조 프레임을 구해 실제 자세와 나란히 저장한다.
-                        # 환경 보상이 만든 추론 모드 캐시를 같은 모드에서 읽어 안전하게 갱신한다.
-                        with torch.inference_mode():
-                            reference_frame_ids = walking_cfg.ref_frame_ids(
-                                env.unwrapped,
-                                "base_velocity",
-                                reference_motion.shape[0],
-                            )
-                        reference_frame = int(reference_frame_ids[0].item())
-                        writer.writerow(
-                            create_row(
-                                step=step,
-                                step_dt=env.unwrapped.step_dt,
-                                robot=robot,
-                                contact_sensor=contact_sensor,
-                                contact_ids=contact_ids,
-                                contact_names=contact_names,
-                                command=command,
-                                action=action,
-                                joint_names=joint_names,
-                                reference_frame=reference_frame,
-                                reference_joint_names=reference_joint_names,
-                                reference_joint_ids=reference_joint_ids,
-                                reference_positions=reference_motion[reference_frame],
-                            )
+                    command = env.unwrapped.command_manager.get_command("base_velocity")[0]
+                    # 보상 계산과 같은 위상의 참조 프레임을 구해 실제 자세와 나란히 저장한다.
+                    # 환경 보상이 만든 추론 모드 캐시를 같은 모드에서 읽어 안전하게 갱신한다.
+                    with torch.inference_mode():
+                        reference_frame_ids = walking_cfg.ref_frame_ids(
+                            env.unwrapped,
+                            "base_velocity",
+                            reference_motion.shape[0],
                         )
+                    reference_frame = int(reference_frame_ids[0].item())
+                    row = create_row(
+                        step=step,
+                        step_dt=env.unwrapped.step_dt,
+                        robot=robot,
+                        contact_sensor=contact_sensor,
+                        contact_ids=contact_ids,
+                        contact_names=contact_names,
+                        command=command,
+                        action=action,
+                        joint_names=joint_names,
+                        reference_frame=reference_frame,
+                        reference_joint_names=reference_joint_names,
+                        reference_joint_ids=reference_joint_ids,
+                        reference_positions=reference_motion[reference_frame],
+                    )
+                    row["episode_length_s"] = episode_length_s
 
                     # 기록한 행동으로 다음 상태를 만든 뒤, 종료된 환경의 정책 상태를 초기화한다.
                     with torch.inference_mode():
                         obs, _, dones, _ = env.step(action)
                     policy.reset(dones)
 
+                    # 이번 transition의 종료 정보를 step 전 행에 붙여 쓴다. 마지막 transition도 빠지지 않는다.
+                    row.update(episode_end_flags(env.unwrapped, dones))
+                    writer.writerow(row)
+
                     if args.real_time:
                         remaining = env.unwrapped.step_dt - (time.perf_counter() - start_time)
                         if remaining > 0.0:
                             time.sleep(remaining)
+
         finally:
             env.close()
 
