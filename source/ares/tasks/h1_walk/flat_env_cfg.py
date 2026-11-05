@@ -21,6 +21,11 @@ from .reference_motion import (
 )
 
 
+# 참조 위상 멈춤 실험(v52)에서 정지 명령으로 보는 전진·옆 명령 크기 상한(m/s)이다.
+# 걷기 명령은 0.6 m/s 이상이라 겹치지 않는다.
+REFERENCE_FREEZE_COMMAND_SPEED = 0.06
+
+
 # 명령 속도에 따른 참조 리듬 배율 k = (속도 / 0.8)^지수다. 지수가 None인 기존 환경은 지수 1(속도에 정비례)로 계산한다.
 def reference_speed_factor(env, command_name: str) -> torch.Tensor:
     command_speed = torch.linalg.norm(
@@ -64,11 +69,21 @@ def ref_frame_ids(
     # 명령 속도가 빠를수록 참조 모션도 빠르게, 느릴수록 천천히 진행한다.
     speed_factor = reference_speed_factor(env, command_name)
     step_increase = (episode_steps - previous_steps).clamp_min(0).float()
+
+    # 정지 중 위상 멈춤 설정(v52)이면 정지 명령인 환경은 위상을 진행하지 않는다.
+    # 다시 걷기 명령이 오면 멈췄던 위상에서 이어 간다. 기본값(False)은 기존 동작 그대로다.
+    phase_gate = torch.ones_like(speed_factor)
+    if env.cfg.reference_freeze_when_standing:
+        command = env.command_manager.get_command(command_name)
+        command_speed = torch.linalg.norm(command[:, :2], dim=1)
+        phase_gate = (command_speed >= REFERENCE_FREEZE_COMMAND_SPEED).float()
+
     phase_cache["phase"][new_steps] += (
         step_increase[new_steps]
         * env.step_dt
         * reference.fps
         * speed_factor[new_steps]
+        * phase_gate[new_steps]
         # 실험 환경이 지정한 배율만큼 참조 위상을 더 빠르게 진행한다.
         * env.cfg.reference_phase_rate
     )
@@ -513,6 +528,9 @@ class AresH1WalkFlatEnvCfg(H1FlatEnvCfg):
 
     # 속도 리듬 규칙 C의 지수다. None이면 기존 동작(위상만 속도에 정비례, 관절 속도·지지 시간 목표는 고정)을 유지한다.
     reference_speed_exponent: float | None = None
+
+    # 정지 명령 동안 참조 위상을 멈출지 여부다(v52 실험). False면 기존처럼 정지 중에도 위상이 진행한다.
+    reference_freeze_when_standing: bool = False
 
     def __post_init__(self):
         super().__post_init__()

@@ -33,6 +33,7 @@ EXPECTED_TASKS = {
     "ARES-H1-Walk-Com-Random-v0": "experimental_env_cfg:AresH1WalkComRandomEnvCfg",
     "ARES-H1-Walk-Stand-v0": "experimental_env_cfg:AresH1WalkStandEnvCfg",
     "ARES-H1-Walk-Stand-Ten-v0": "experimental_env_cfg:AresH1WalkStandTenEnvCfg",
+    "ARES-H1-Walk-Stand-Phase-Hold-v0": "experimental_env_cfg:AresH1WalkStandPhaseHoldEnvCfg",
     "ARES-H1-Walk-Turn-Com-Mirror-v0":"experimental_env_cfg:AresH1WalkTurnComMirrorEnvCfg",
     "ARES-H1-Walk-Clean-Com-Mirror-v0": "experimental_env_cfg:AresH1WalkCleanComMirrorEnvCfg",
     "ARES-H1-Walk-Straight-Phase-Reference-Symmetric-v0": "flat_env_cfg:AresH1WalkV19EnvCfg",
@@ -267,6 +268,57 @@ class H1ConfigIsolationTests(unittest.TestCase):
         self.assertEqual(v51.rewards.to_dict(), v50.rewards.to_dict())
         self.assertEqual(v51.events.to_dict(), v50.events.to_dict())
         self.assertEqual(v51.reference_motion_path, v50.reference_motion_path)
+
+    # v52는 v50과 참조 위상 멈춤 설정 하나만 다르다. 기존 환경은 모두 꺼져 있다.
+    def test_v52_phase_hold_config(self):
+        v52 = experiments.AresH1WalkStandPhaseHoldEnvCfg()
+        v50 = experiments.AresH1WalkStandEnvCfg()
+
+        self.assertTrue(v52.reference_freeze_when_standing)
+        self.assertFalse(v50.reference_freeze_when_standing)
+        self.assertFalse(experiments.AresH1WalkTurnEnvCfg().reference_freeze_when_standing)
+
+        v52_dict = v52.to_dict()
+        v50_dict = v50.to_dict()
+        v52_dict.pop("reference_freeze_when_standing")
+        v50_dict.pop("reference_freeze_when_standing")
+        self.assertEqual(v52_dict, v50_dict)
+
+    # 위상 멈춤: 켜진 환경은 정지 명령 동안 위상이 그대로이고, 걷기 명령이 오면 이어 간다.
+    # 꺼진 환경(v50)은 정지 명령에도 기존처럼 최소 속도 배율로 진행한다.
+    def test_v52_phase_freezes_while_standing(self):
+        phase = lambda env: get_reference_motion(env).phase_cache["cpu"]["phase"].item()
+
+        for cfg, frozen in (
+            (experiments.AresH1WalkStandPhaseHoldEnvCfg(), True),
+            (experiments.AresH1WalkStandEnvCfg(), False),
+        ):
+            command = torch.tensor([[0.8, 0.0, 0.0]])
+            env = make_env(cfg)
+            env.command_manager = SimpleNamespace(get_command=lambda name: command)
+
+            # 걷기 10스텝
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+            env.episode_length_buf += 10
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+            walked = phase(env)
+            self.assertAlmostEqual(walked, 18.4, places=3)
+
+            # 정지 10스텝
+            command[0, 0] = 0.0
+            env.episode_length_buf += 10
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+            if frozen:
+                self.assertAlmostEqual(phase(env), walked, places=5)
+            else:
+                self.assertAlmostEqual(phase(env), walked + 18.4 * 0.75 ** 0.5, places=3)
+
+            # 다시 걷기 10스텝: 멈춘 위상에서 이어 간다.
+            held = phase(env)
+            command[0, 0] = 0.8
+            env.episode_length_buf += 10
+            baseline.ref_frame_ids(env, "base_velocity", 57)
+            self.assertAlmostEqual(phase(env), held + 18.4, places=3)
 
     # 질량 중심 반전 평가 환경은 원래 환경과 이벤트 하나(torso_com_mirror)만 다르다.
     def test_com_mirror_eval_config(self):

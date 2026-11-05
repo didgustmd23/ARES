@@ -264,3 +264,18 @@ class AresH1WalkStandTenEnvCfg(AresH1WalkStandEnvCfg):
         super().__post_init__()
 
         self.commands.base_velocity.rel_standing_envs = 0.1
+
+
+# ---- v52 정지 중 참조 위상 멈춤 ----
+
+
+# v52 실험이다. v50 설정(정지 명령 20%, 서 있기 보상 2개)에서 정지 명령 동안 참조 위상만 멈춘다.
+# 다시 걷기 명령이 오면 멈췄던 위상에서 이어 가므로, 출발할 때 참조가 가리키는 다리 동작이 멈추기 직전과 이어진다.
+@configclass
+class AresH1WalkStandPhaseHoldEnvCfg(AresH1WalkStandEnvCfg):
+    """v50과 같고, 정지 명령 동안 참조 위상이 멈추는 보행."""
+
+    def __post_init__(self):
+        super().__post_init__()
+
+        self.reference_freeze_when_standing = True
