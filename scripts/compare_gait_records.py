@@ -874,6 +874,28 @@ def turn_checks(left_turn: dict, right_turn: dict) -> dict[str, bool | None]:
     }
 
 
+# 회전 리듬 참고 출력에 빌려 쓰는 직진 회귀 기준 항목이다(판정에는 쓰지 않는다).
+TURN_RHYTHM_REFERENCE_KEYS = ("gap_pp", "step_sd")
+
+
+# 회전 기록 하나의 리듬 참고 항목을 '이름 값/차용값 상태' 문자열 목록으로 만든다.
+# 상태는 차용값 이하면 '이하', 넘으면 '차용값 초과', 값이 없거나 NaN이면 '측정 불가'다.
+# 회전에서는 안쪽·바깥쪽 발 궤적이 달라 정상 회전도 차용값을 넘을 수 있으므로 절뚝임 판정이 아니다.
+def turn_rhythm_reference(metrics: dict) -> list[str]:
+    items = []
+    for key in TURN_RHYTHM_REFERENCE_KEYS:
+        value = metrics.get(key)
+        limit = GATES[key]
+
+        if not is_measured(value):
+            items.append(f"{key} 측정 불가")
+        elif value > limit:
+            items.append(f"{key} {value:.3f}/{limit} 차용값 초과")
+        else:
+            items.append(f"{key} {value:.3f}/{limit} 이하")
+    return items
+
+
 # 회전 기록이 있는 실행마다 회전 속도 추종과 좌·우회전 거울 대칭을 출력한다.
 def report_turns(runs: dict[str, Path]) -> None:
     for name, folder in runs.items():
@@ -901,6 +923,12 @@ def report_turns(runs: dict[str, Path]) -> None:
         for side, value in (("안쪽", inner), ("바깥쪽", outer)):
             if is_measured(value) and NEAR_LIMIT_RATIO * MIRROR_TOLERANCE <= value <= MIRROR_TOLERANCE:
                 print(f"  주의  {side} 발 거울 차이 기준 근접 ({value:.3f}/{MIRROR_TOLERANCE} s)")
+
+        # 판정·경보와 별도인 탐색용 참고 출력이다. 위의 통과/미달 결과에는 영향이 없다.
+        notice = "정상 회전도 초과할 수 있음, 절뚝임 판정 아님, 기존 판정 영향 없음"
+        print(f"  -- 회전 리듬 참고: 직진 기준 차용 ({notice})")
+        for label, metrics in (("turn L", left_turn), ("turn R", right_turn)):
+            print(f"  참고  {label}: {', '.join(turn_rhythm_reference(metrics))}")
 
 
 # 정지 기록이 있는 실행마다 정지 지표 표, 정지 기준 판정, 마지막 발·첫 발 좌우 횟수를 출력한다.
