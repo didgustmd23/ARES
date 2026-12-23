@@ -1,174 +1,272 @@
-# Project ARES — H1 가상 보행 제어 프로젝트
+# ARES — Unitree H1 휴머노이드 보행 강화학습
 
-## ARES란?
+**사람 모션 캡처를 참조해, Unitree H1이 걷고·돌고·멈춰 서도록 Isaac Lab에서 학습하고 MuJoCo에서 교차 검증하는 프로젝트입니다.**
 
-**ARES**는 **Adaptive Robotics for Embodied Simulation**의 약자입니다.
+![H1이 0.8 m/s로 걷다가 정지 명령에 멈춰 서는 모습](docs/assets/h1_walk_stop.gif)
 
-- **Adaptive**: 마찰, 질량, 외란 등 환경 변화에 적응하는 정책
-- **Robotics**: 이족보행 휴머노이드 로봇 제어를 목표로 함
-- **Embodied**: 센서·관절·물리 법칙을 가진 실제 로봇 형태의 에이전트
-- **Simulation**: Isaac Sim과 Isaac Lab 기반의 물리 시뮬레이션 환경
+> 기준 모델(v52)이 0.8 m/s로 걷다가 정지 명령을 받고 멈춰 서는 장면입니다.
+> PhysX 평가 기록의 관절각과 속도를 MuJoCo 렌더러로 다시 그린 것으로, 시뮬레이터 화면을 녹화한 영상은 아닙니다.
+> 기록에 몸통 기울기와 높이가 없어 몸통은 똑바로 세우고 발은 바닥에 맞췄습니다.
 
-**주제:** Isaac Sim 기반 Unitree H1 가상 보행 제어 및 사람형 보행 학습
+- **하나의 정책**이 0.6~1.0 m/s 전진, 최대 ±0.4 rad/s 회전, 두 발 정지를 모두 수행합니다.
+- PhysX 평가 기록 8개에서 **넘어짐 0회**입니다.
+- 다시 학습하지 않고 MuJoCo로 옮겨도 **걷기는 유지**됩니다. 정지는 아직 실패하며 원인을 조사하고 있습니다.
 
-시뮬레이션에서 학습한 강화학습 정책이 절뚝임 없이 사람처럼 걷도록 개발합니다. 장기적으로는 속도·회전 명령을 따르는 범용 보행, 상위 판단 에이전트 연결, 실제 H1 적용을 위한 sim-to-real 검증까지 확장합니다.
+> ARES = **A**daptive **R**obotics for **E**mbodied **S**imulation. 최종 목표는 걷고, 달리고, 점프하는 휴머노이드입니다.
 
-## 현재 상태 (2026-11-05)
+## 목차
 
-| 항목 | 내용 |
-|---|---|
-| 기준 모델 | v52 s43 `logs/rsl_rl/ARES_h1_walk/2026-11-05_20-49-43_imitation_v52_phase_hold_seed43_1000iter/model_6494.pt` |
-| 기준 Task | `ARES-H1-Walk-Stand-Phase-Hold-v0` (v43 + 정지 명령 20%, 서 있기 보상, 정지 중 참조 위상 멈춤) |
-| 보행 범위 | 0.6~1.0 m/s 전진 + 최대 ±0.4 rad/s 회전, 정지 명령에서 두 발로 서기 |
-| 주요 지표 | 직진 0.6 / 0.8 / 1.0 m/s에서 보폭 주기 0.72 / 0.62 / 0.55 s, 좌우 지지 시간 차이 0.018 s 이하. 회전 ±0.3 rad/s 추종 오차 0.017 이하, 좌·우회전 거울 대칭 0.019 s 이하. 정지: 마지막 착지 0.32 s, 두 발 지지 100%, 몸통 잔류 속도 0.006 m/s. 실패 종료 0 (PhysX, 형식 2 기록) |
-| 채택 범위 | 이 체크포인트의 평가 기록에 한정. 같은 설정의 학습 seed 42는 직진 회귀 미달이라, 설정 자체의 재학습 안정성은 보장하지 않음 |
-| 이전 기준 | v43 `2026-11-03_21-54-59_imitation_v43_turn_seed42_1000iter/model_5495.pt`(정지 미학습, 제자리걸음). v34·v40·v41·v42는 실험 로그 참고 |
-| 남은 문제 | 전진 속도 MAE가 v43보다 약 22% 큼, 회전 거울 차이 증가(기준 안), 출발 첫 발 왼발 쏠림, 왼발 지지 시간 약간 김(알려진 한계), 몸통 좌우 흔들림 |
+[결과](#결과) · [아키텍처](#아키텍처) · [실행 환경](#실행-환경) · [실행 방법](#실행-방법) · [폴더 구조](#폴더-구조) · [개발 과정](#개발-과정에서-확인한-사실) · [로드맵](#로드맵) · [출처](#참고-오픈소스와-출처)
 
-### 최근에 확인한 핵심 사실
+## 결과
 
-1. **측정은 반드시 PhysX로.** 학습은 PhysX인데 Isaac Lab 기본 물리엔진은 Newton이다. `physics=isaacsim_physx` 없이 기록한 예전 로그는 학습과 다른 엔진의 결과일 가능성이 크다.
-2. **참조 리듬 불일치.** 실제 보행 주기(0.62 s)가 참조 모션 주기(1.14 s)와 달라, 정책이 참조를 거의 따르지 않았다. 위상을 1.84배로 맞추자(v38) 참조 일치율이 54%에서 88%로 올랐다.
-3. **오른쪽 발목 행동 편향.** 정책이 오른쪽 발목 목표각을 크게 벌려 토크를 거는 습관이 v9 무렵부터 이어져 왔다. 행동 제한·토크 감점이 없었고, 보상도 오른쪽 무릎 항목이 더 많았다.
-4. **추가 미세조정의 한계.** v34에서 같은 설정으로 500회 더 학습해도(v37 대조군) 좌우 대칭이 나빠졌다.
-5. **처음부터 다시 학습(v39)으로 해결.** 리듬 정렬, 좌우 대칭 보상, 발목 action 감점으로 1,500회 새로 학습하자 발목 편향이 사라지고 좌우 지지 시간이 거의 같아졌다. 같은 설정에서도 학습 seed에 따라 보폭이 달라졌다(seed 42 0.38 s, seed 43 0.46 s).
-6. **깨끗한 출발점에서는 이어 학습이 효과적.** v39 seed 43을 같은 설정으로 1,500회 더 학습하자(v40) 보폭 주기가 참조 리듬(0.62 s)에 맞춰지고 참조 자세 오차가 크게 줄었다. v34 계열과 달리 대칭도 크게 나빠지지 않았다.
+기준 모델: v52, 학습 seed 43 (Task `ARES-H1-Walk-Stand-Phase-Hold-v0`, 2026-11-05 채택)
+
+### 학습 엔진(PhysX)과 다른 엔진(MuJoCo) 비교
+
+| 평가 | 지표 | 기준 | PhysX | MuJoCo |
+|---|---|---|---|---|
+| 직진 0.6 / 0.8 / 1.0 m/s | 넘어짐 | 0회 | **0회** | **0회** |
+| | 전진 속도 오차 (m/s) | ≤ 0.05 | 0.019 / 0.022 / 0.027 | 0.028 / 0.037 / 0.055 ✗ |
+| | 좌우 지지 시간 차이 (s) | ≤ 0.025 | 0.006 / 0.016 / 0.010 | 0.032 ✗ / 0.022 / 0.026 ✗ |
+| | 보폭 주기 (s) | 참고 | 0.72 / 0.62 / 0.55 | 0.72 / 0.62 / 0.55 |
+| 회전 +0.3 / -0.3 rad/s | 넘어짐 | 0회 | **0회** | **0회** |
+| | 회전 속도 오차 (rad/s) | ≤ 0.05 | 0.017 / 0.008 | 0.035 / 0.021 |
+| | 좌·우회전 거울 차이, 안쪽 / 바깥쪽 발 (s) | ≤ 0.025 | 0.019 / 0.006 | 0.034 ✗ / 0.032 ✗ |
+| 걷기·정지 반복 60초 × 2회 | 넘어짐 | 0회 | **0회** | 6회 / 3회 ✗ |
+| | 정지 중 몸통 속도 (m/s) | ≤ 0.05 | 0.006 | 기준 미달 ✗ |
+
+✗는 기준 미달입니다. 0.8 m/s는 평가 seed 42의 값이고, seed 43도 두 엔진에서 같은 판정이 나왔습니다.
+직진·회전 기록은 각 20초이며, 출발 구간 4초를 뺀 16초로 계산했습니다.
+
+### 한계
+
+- 결과는 이 체크포인트의 평가 기록에 한정됩니다. 같은 설정을 seed 42로 학습한 모델은 직진 기준에 미달해, **재학습 안정성은 아직 확보하지 못했습니다.**
+- 회전할 때, 특히 오른쪽 회전에서 약간 절뚝입니다(지지 시간 차이 0.062 s).
+- MuJoCo에서는 서 있는 동안 몸이 밀려 나가다 넘어집니다. 발목 토크 한계(Isaac 100 Nm, MuJoCo 40 Nm)와 발 접촉 형상 차이 등이 후보이며, 원인은 확정되지 않았습니다.
+- 실제 로봇 검증은 하지 않았습니다.
+
+## 아키텍처
+
+```mermaid
+flowchart LR
+    subgraph REF["참조 모션 준비"]
+        CMU["CMU 모션 캡처<br/>subject 35 보행"] --> RT["H1 관절로 변환<br/>50 Hz · 한 주기 추출 · 좌우 대칭화"]
+    end
+
+    subgraph TRAIN["학습 · Isaac Lab + PhysX"]
+        ENV["H1 환경 4,096개<br/>마찰 · 질량 무작위화"]
+        RW["보상<br/>속도 추종 · 참조 자세 · 좌우 균형 · 정지"]
+        PPO["RSL-RL PPO"]
+        ENV --> RW --> PPO
+        PPO -->|행동| ENV
+    end
+
+    subgraph EVAL["평가"]
+        PX["PhysX 표준 기록 8개"]
+        MJ["MuJoCo 표준 기록 8개<br/>재학습 없음"]
+        CMP["같은 기준으로 비교 · 판정"]
+        PX --> CMP
+        MJ --> CMP
+    end
+
+    RT --> RW
+    RT --> ENV
+    PPO --> POL["보행 정책"]
+    POL --> PX
+    POL --> MJ
+```
+
+정책은 아래 순환을 초당 50번 반복합니다.
+
+```mermaid
+flowchart LR
+    CMD["속도 · 회전 명령"] --> OBS
+    PH["참조 위상 · 참조 자세"] --> OBS
+    LAST["직전 행동"] --> OBS
+    SEN["관절각 · 관절속도<br/>몸통 속도 · 기울기"] --> OBS
+    OBS["관측 79개"] --> NET["정책 신경망<br/>128 × 3층"]
+    NET --> ACT["관절 19개 목표각"]
+    ACT --> PD["PD 제어<br/>물리 계산 200 Hz"]
+    PD --> H1["Unitree H1"]
+    H1 --> SEN
+```
+
+실제 H1에는 몸통 선속도를 직접 재는 센서가 없습니다. 실제 로봇에 적용하려면 이 값을 추정기로 대체하거나, 빼고 다시 학습해야 합니다.
 
 ## 실행 환경
 
-| 항목 | 구성 |
-| --- | --- |
-| 시뮬레이터 | Isaac Sim 6.1 standalone (`C:\isaacsim`) |
-| 로봇 학습 프레임워크 | Isaac Lab 3.0 (`C:\IsaacLab`) |
-| Python 실행기 | `C:\isaacsim\python.bat` (Conda 사용 안 함) |
+| 항목 | 사용한 구성 |
+|---|---|
+| OS | Windows 11 |
 | GPU | NVIDIA GeForce RTX 5080 (16 GB) |
-| 학습 백엔드 | RSL-RL PPO, 4,096 병렬 환경 |
-| 물리엔진 | PhysX (`physics=isaacsim_physx`) |
-| 목표 로봇 | Unitree H1 휴머노이드 |
-| 모션 데이터 | CMU Motion Capture subject 35 보행 |
+| 시뮬레이터 | Isaac Sim 6.1 standalone (`C:\isaacsim`) |
+| 학습 프레임워크 | Isaac Lab 3.0 (`C:\IsaacLab`), RSL-RL 5.5.1 |
+| Python | Isaac Sim 내장 3.12 (`C:\isaacsim\python.bat`), PyTorch 2.12 |
+| 교차 검증 | MuJoCo 3.12 |
+| ROS | 사용하지 않음 |
 
-## 핵심 제어 구조
+다른 OS와 GPU에서는 확인하지 않았습니다.
 
-```text
-[장기 목표 1층] 카메라 → 상위 판단 에이전트(예: Cosmos 3 Edge, 0.5~1 Hz) → 목표 지점
-                                                        ↓
-[장기 목표 2층] 지역 경로 계획 + 깊이 카메라 장애물 회피 (10~30 Hz) → 속도 명령
-                                                        ↓
-가상 H1 센서값 (관절각, 관절속도, IMU, 속도 명령, 참조 위상)
-        ↓
-관측 구성 (정책 입력 79개)
-        ↓
-ARES 보행 정책 (50 Hz)
-        ↓
-안전 감독기 (관절 범위, 속도, 기울기, 비상 정지)  ← 아직 미구현
-        ↓
-PD 목표 관절 위치 → Isaac Sim PhysX의 H1
+## 실행 방법
+
+아래 명령은 모두 PowerShell용입니다. Isaac Sim과 Isaac Lab을 위 경로에 먼저 설치해야 합니다.
+
+> **저장소에 없는 파일:** 학습된 모델(`logs/`), 모션 데이터(`*.asf`, `*.amc`, `*.npz`), MuJoCo H1 모델(`data/mujoco/`)은 Git에 포함하지 않습니다.
+> 모션과 MuJoCo 모델은 아래 명령으로 준비하고, 정책은 직접 학습해야 합니다.
+
+### 1. 저장소와 참조 모션 준비
+
+```powershell
+git clone https://github.com/didgustmd23/ARES.git C:\ARES
+cd C:\ARES
+curl.exe -fL -o data\motions\cmu\subject_35\35.asf http://mocap.cs.cmu.edu/subjects/35/35.asf
+curl.exe -fL -o data\motions\cmu\subject_35\35_01.amc http://mocap.cs.cmu.edu/subjects/35/35_01.amc
+C:\isaacsim\python.bat scripts\retarget_cmu_h1.py --symmetrize_sagittal
 ```
 
-실제 H1 적용 단계에서는 가상 센서와 가상 모터 부분을 H1 SDK 입출력으로 교체하고, 정책과 안전 감독기는 최대한 유지한다. 상위 에이전트는 관절을 직접 제어하지 않는다.
+### 2. 테스트 (시뮬레이터 화면 없이 CPU로 실행)
 
-Cosmos 3 Edge 같은 대형 모델은 판단에 1초 이상 걸릴 수 있다(공개 자료 기준 약 1.5 s). 그래서 목표 지점만 정하고, 즉각적인 장애물 반응은 2층, 균형은 보행 정책이 맡는다. 지연에 민감한 제어는 네트워크를 거치지 않는다. 처음에는 같은 PC에서 Windows(Isaac Sim)와 WSL2(Cosmos)를 localhost로 연결해 시험한다. 자세한 내용은 `PROJECT_HANDOFF.md`의 "장기 계획" 항목에 있다.
+```powershell
+C:\isaacsim\python.bat -m unittest tests.test_h1_config_isolation tests.test_gait_recording tests.test_sim2sim_mujoco
+```
 
-실제 H1에는 몸통 선속도를 직접 재는 센서가 없다. 따라서 정책 입력 중 이 값은 추정기로 대체하거나 빼고 재학습해야 한다.
+학습 결과나 MuJoCo 모델이 없으면 해당 테스트는 자동으로 건너뜁니다.
 
-## 단계별 목표
+### 3. 학습
 
-| 단계 | 내용 | 상태 |
+먼저 1회만 돌려 설정을 확인합니다. `SimulationContext cleared`가 출력되면 정상입니다.
+
+```powershell
+C:\isaacsim\python.bat -u scripts\train_h1_ares.py --rl_library rsl_rl --task ARES-H1-Walk-Symmetric-Scratch-v0 --num_envs 4096 --max_iterations 1 --seed 43 --device cuda:0 --logger tensorboard --experiment_name ARES_h1_walk --run_name smoke physics=isaacsim_physx
+```
+
+처음부터 1,500회 학습하면 0.8 m/s 직진 보행 정책이 나옵니다.
+
+```powershell
+C:\isaacsim\python.bat -u scripts\train_h1_ares.py --rl_library rsl_rl --task ARES-H1-Walk-Symmetric-Scratch-v0 --num_envs 4096 --max_iterations 1500 --seed 43 --device cuda:0 --logger tensorboard --experiment_name ARES_h1_walk --run_name walk_scratch physics=isaacsim_physx
+```
+
+기준 모델은 여기서 한 번에 나오지 않습니다. 직전 모델을 `--checkpoint <모델.pt>`로 넘겨 아래 순서로 이어 학습했습니다.
+
+| 순서 | 추가한 능력 | Task |
 |---|---|---|
-| Phase 0 | Isaac Sim·Isaac Lab·GPU 기반 검증, Cartpole·H1 기본 학습 | 완료 |
-| Phase 1 | ARES H1 환경 등록, Isaac Lab 원본 수정 없이 상속 | 완료 |
-| Phase 2 | 센서·행동·안전 감독기 분리 (가상 제어 루프) | 미착수 |
-| Phase 3 | 안정 보행 보상 설계 | 완료 (평지 안정 보행) |
-| Phase 4 | 강건성: 마찰·속도 외란 무작위화, 4,096 환경 학습 | 일부 완료 |
-| Phase 5 | 사람형 보행 모방 (CMU 참조 모션, 좌우 대칭) | 진행 중 |
-| Phase 6 | 범용 보행 정책: 방향 유지 → 속도 범위 → 회전 → 정지 (단계마다 직진 회귀 검사) | 진행 중 (방향 유지 v41, 속도 범위 v42, 회전 v43, 정지 v52 완료) |
-| Phase 7 | 상위 판단 에이전트 연결 (시뮬레이션 우선): 카메라 추가, 지연 측정, 장애물 회피·경로 계획(2층), Cosmos 연결(1층) | 미착수 |
-| Phase 8 | 실제 H1 연계 준비 (몸통 선속도 추정기, 정책 내보내기, SDK 어댑터, 안전 절차) | 미착수 |
+| v39 → v40 | 직진 보행 (같은 설정으로 연장) | `ARES-H1-Walk-Symmetric-Scratch-v0` |
+| v41 | 방향 유지 | `ARES-H1-Walk-Heading-Hold-v0` |
+| v42 | 0.6~1.0 m/s 속도 범위 | `ARES-H1-Walk-Speed-Range-v0` |
+| v43 | 회전 | `ARES-H1-Walk-Turn-v0` |
+| **v52** | 정지 (기준 모델) | `ARES-H1-Walk-Stand-Phase-Hold-v0` |
+
+### 4. 재생
+
+`$Task`와 `$Model`을 재생할 모델에 맞게 바꿉니다. Task는 그 모델을 학습한 Task와 같아야 합니다.
+
+```powershell
+$Task = "ARES-H1-Walk-Stand-Phase-Hold-v0"
+$Model = "logs\rsl_rl\ARES_h1_walk\2026-11-05_20-49-43_imitation_v52_phase_hold_seed43_1000iter\model_6494.pt"
+C:\isaacsim\python.bat -u scripts\play_h1_ares.py --rl_library rsl_rl --task $Task --checkpoint $Model --num_envs 1 --device cuda:0 --visualizer kit --max_visible_envs 1 --real-time physics=isaacsim_physx
+```
+
+### 5. 평가 기록과 비교
+
+직진 4개, 회전 2개, 정지 2개를 기록한 뒤 판정표를 출력합니다.
+
+```powershell
+$Run = "2026-11-05_20-49-43_imitation_v52_phase_hold_seed43_1000iter"
+.\scripts\record_gait_suite.ps1 -Task ARES-H1-Walk-Stand-Phase-Hold-v0 -RunDir $Run -Turn -Stand
+C:\isaacsim\python.bat scripts\compare_gait_records.py v52=$Run
+```
+
+### 6. MuJoCo 교차 검증
+
+H1 모델을 한 번만 내려받습니다.
+
+```powershell
+git clone --filter=blob:none --no-checkout https://github.com/google-deepmind/mujoco_menagerie.git $env:TEMP\menagerie
+git -C $env:TEMP\menagerie sparse-checkout set unitree_h1
+git -C $env:TEMP\menagerie checkout fb36886b3023db08c198264e1e9956ab202c3e3b
+New-Item -ItemType Directory -Force data\mujoco | Out-Null
+Copy-Item -Recurse $env:TEMP\menagerie\unitree_h1 data\mujoco\
+```
+
+화면으로 보거나, 표준 기록 8개를 만들어 PhysX와 비교합니다. 정책 파일은 재생(4번)을 한 번 하면 실행 폴더의 `exported\policy.pt`로 저장됩니다.
+
+```powershell
+$Run = "2026-11-05_20-49-43_imitation_v52_phase_hold_seed43_1000iter"
+$Policy = "logs\rsl_rl\ARES_h1_walk\$Run\exported\policy.pt"
+C:\isaacsim\python.bat scripts\sim2sim_mujoco.py --policy $Policy --fixed_lin_vel_x 0.8 --viewer --real-time
+.\scripts\record_mujoco_suite.ps1 -Policy $Policy -OutDir sim2sim_mujoco_v52s43
+C:\isaacsim\python.bat scripts\compare_gait_records.py physx=$Run mujoco=sim2sim_mujoco_v52s43
+```
+
+> 학습·재생·기록에는 항상 `physics=isaacsim_physx`를 붙입니다. 빠뜨리면 Isaac Lab 기본 엔진(Newton)으로 실행되어 학습 조건과 달라집니다.
 
 ## 폴더 구조
 
 ```text
-C:\ARES
+ARES
 ├─ source/ares/tasks/h1_walk/
-│  ├─ flat_env_cfg.py          # 기준 환경과 보상 (현재 기준 v39, 이전 기준 v19, 참조 위상 계산)
-│  ├─ experimental_env_cfg.py  # 비교용 이전 기준 v34와 새 실험 환경
-│  ├─ reference_motion.py      # 참조 모션 경로·로딩·캐시
-│  └─ __init__.py              # Gym Task 등록
-├─ scripts/                    # 학습·재생·기록·요약·리타게팅 스크립트
-├─ tests/                      # 설정 분리 테스트
-├─ data/motions/cmu/subject_35/  # CMU 원본과 H1 참조 모션 (NPZ는 Git 제외)
+│  ├─ __init__.py              # Task 등록
+│  ├─ flat_env_cfg.py          # 기본 환경, 보상, 참조 위상 계산
+│  ├─ experimental_env_cfg.py  # 단계별 실험 환경 (v41~v52)
+│  ├─ reference_motion.py      # 참조 모션 불러오기
+│  ├─ agents_cfg.py            # 좌우 대칭 PPO 설정
+│  └─ symmetry.py              # 좌우 거울 변환
+├─ scripts/
+│  ├─ train_h1_ares.py         # 학습
+│  ├─ play_h1_ares.py          # 재생
+│  ├─ record_gait_suite.ps1    # PhysX 표준 기록
+│  ├─ record_mujoco_suite.ps1  # MuJoCo 표준 기록
+│  ├─ sim2sim_mujoco.py        # MuJoCo 실행기
+│  ├─ compare_gait_records.py  # 기록 비교와 판정
+│  └─ retarget_cmu_*.py        # 모션 캡처 → H1 변환
+├─ tests/                      # CPU 테스트
+├─ data/motions/cmu/subject_35/  # 참조 모션 (원본과 NPZ는 Git 제외)
+├─ docs/assets/                # README 그림
 └─ logs/                       # 학습 결과 (Git 제외)
 ```
 
-## 자주 쓰는 명령
-
-모든 명령은 `C:\ARES`에서 실행한다. 학습·재생·기록 모두 `physics=isaacsim_physx`를 붙인다.
-
-**Smoke test** (설정 변경 후 1회 확인, `SimulationContext cleared`까지 출력되면 통과)
-
-```powershell
-C:\isaacsim\python.bat -u .\scripts\train_h1_ares.py `
-  --rl_library rsl_rl --task <Task> --checkpoint <시작_모델.pt> `
-  --num_envs 4096 --max_iterations 1 --seed 42 --device cuda:0 `
-  --logger tensorboard --experiment_name ARES_h1_walk `
-  --run_name <실험이름>_smoke physics=isaacsim_physx
-```
-
-**미세조정 학습:** 위 명령에서 `--max_iterations 500`, `--run_name <실험이름>_finetune_500iter`로 바꾼다. 처음부터 학습할 때는 `--checkpoint`를 뺀다.
-
-**재생 (GUI)**
-
-```powershell
-C:\isaacsim\python.bat -u .\scripts\play_h1_ares.py `
-  --rl_library rsl_rl --task <Task> --checkpoint <모델.pt> `
-  --num_envs 1 --device cuda:0 --visualizer kit --max_visible_envs 1 --real-time `
-  physics=isaacsim_physx
-```
-
-**고정 0.8 m/s 보행 기록** (seed 42와 43 두 번)
-
-```powershell
-C:\isaacsim\python.bat .\scripts\record_h1_gait.py --task <Task> --checkpoint <모델.pt> `
-  --seed 42 --fixed_lin_vel_x 0.8 --fixed_lin_vel_y 0.0 --fixed_ang_vel_z 0.0 `
-  --output <모델_폴더>\gait_fixed_0p8_physx.csv physics=isaacsim_physx
-```
-
-**설정 분리 테스트**
-
-```powershell
-C:\isaacsim\python.bat -m unittest tests.test_h1_config_isolation
-```
-
-## 실험 절차
-
-```text
-설정 변경 → 테스트 → smoke → 500회 미세조정 → PhysX 고정 0.8 m/s 기록 (seed 42·43)
-→ 기준선·대조군과 비교 → 재생 확인 → 채택/기각 → 문서 기록
-```
-
-판정 지표: 좌우 접지 차이, 좌우 지지 시간 차이, 걸음 간격 불규칙성, 전진 MAE, 넘어짐 비율, 참조 위상 일치율.
-
-## 문서
-
-| 파일 | 내용 |
+| 문서 | 내용 |
 |---|---|
-| `PROJECT_HANDOFF.md` | 현재 기준선, 최근 판정, 다음 할 일 (먼저 읽기) |
-| `PROJECT_EXPERIMENT_LOG.md` | v11 이후 실험별 변경·결과·판정 |
-| `PROJECT_STUDY.md` | 강화학습 개념, 명령 설명, 초기 실험(v1~v10) 기록 |
-| `PROJECT_PLAN.md` | 초기 개발 계획 (2026-09-24, 현재 방향과 일부 다름) |
+| [PROJECT_EXPERIMENT_LOG.md](PROJECT_EXPERIMENT_LOG.md) | v11 이후 실험별 변경, 결과, 판정 |
+| [PROJECT_HANDOFF.md](PROJECT_HANDOFF.md) | 인수인계와 장기 계획 |
+| [PROJECT_STUDY.md](PROJECT_STUDY.md) | 강화학습 개념과 초기 실험(v1~v10) |
+| [PROJECT_PLAN.md](PROJECT_PLAN.md) | 초기 개발 계획 (현재 방향과 일부 다름) |
 
-## Git에서 제외하는 파일
+## 개발 과정에서 확인한 사실
 
-`.gitignore`로 아래를 제외한다. 학습과 재생에 필요하므로 별도로 백업한다.
+1. **측정 엔진을 학습 엔진과 맞춰야 한다.** 엔진을 지정하지 않으면 Newton으로 기록되어, 예전 기록은 학습과 다른 조건의 결과일 가능성이 컸다.
+2. **참조 리듬이 맞아야 참조를 따른다.** 실제 보행 주기(0.62 s)와 참조 주기(1.14 s)가 달랐다. 위상을 1.84배로 맞추자 참조 일치율이 54%에서 88%로 올랐다.
+3. **굳은 습관은 이어 학습으로 고치기 어려웠다.** 오른쪽 발목 편향은 미세조정으로 사라지지 않았고, 리듬 정렬·대칭 보상·발목 감점을 넣어 처음부터 다시 학습하자(v39) 해결됐다.
+4. **깨끗한 출발점에서는 이어 학습이 효과적이다.** v39를 1,500회 더 학습하자(v40) 보폭 주기가 참조 리듬에 맞춰지고 자세 오차가 줄었다.
+5. **학습 seed에 따라 결과가 달라진다.** 그래서 한 모델의 성공을 설정 전체의 성공으로 보지 않는다.
 
-- `logs/`: 체크포인트, TensorBoard, 보행 CSV, 학습 설정(`params/*.yaml`)
-- `*.npz`, `*.asf`, `*.amc`: CMU 원본과 변환된 참조 모션
+실험은 `설정 변경 → 테스트 → 1회 확인 학습 → 학습 → 표준 기록 → 기준선 비교 → 재생 확인 → 채택/기각` 순서로 하고, 한 번에 하나만 바꾸는 것을 원칙으로 합니다.
 
-## 원칙
+## 로드맵
 
-- Isaac Lab 원본은 수정하지 않고 ARES 코드에서 환경을 확장한다.
-- 한 번에 하나의 변경만 적용한다. 예외(예: 처음부터 학습)는 문서에 이유를 남긴다.
-- 기존 Task는 고치지 않고 새 환경 클래스를 추가해, 이전 모델을 그대로 재현할 수 있게 한다.
-- v34 기반 실험은 같은 학습량의 대조군(v37)과 비교한다.
-- 체크포인트, 설정, 실행 명령을 기록해 같은 결과를 재현할 수 있게 한다.
-- 실제 로봇에는 시뮬레이션 검증과 안전 제한 없이 정책을 적용하지 않는다.
+| 단계 | 상태 |
+|---|---|
+| 평지 안정 보행, 사람형 보행 참조 | 완료 |
+| 방향 유지 → 속도 범위 → 회전 → 정지 | 완료 (한계는 [결과](#한계) 참고) |
+| MuJoCo 교차 검증 | 걷기 통과, 정지 실패 원인 조사 예정 |
+| 달리기 (속도에 따라 걷기·달리기 참조 전환) | 다음 단계 |
+| 점프 | 예정 |
+| 안전 감독기, 상위 판단 에이전트 연결, 실제 H1 준비 | 장기 계획 |
+
+실제 로봇에는 시뮬레이션 검증과 안전 제한 없이 정책을 적용하지 않습니다.
+
+## 참고 오픈소스와 출처
+
+| 이름 | 사용한 곳 |
+|---|---|
+| [Isaac Sim](https://github.com/isaac-sim/IsaacSim) | 물리 시뮬레이터 |
+| [Isaac Lab](https://github.com/isaac-sim/IsaacLab) | 강화학습 환경. H1 평지 보행 예제를 상속해 확장 |
+| [RSL-RL](https://github.com/leggedrobotics/rsl_rl) | PPO 학습 |
+| [MuJoCo](https://github.com/google-deepmind/mujoco) | 교차 검증용 물리엔진, 데모 렌더링 |
+| [MuJoCo Menagerie `unitree_h1`](https://github.com/google-deepmind/mujoco_menagerie/tree/main/unitree_h1) | H1 MuJoCo 모델 (Unitree Robotics, BSD-3-Clause) |
+| [CMU Graphics Lab Motion Capture Database](http://mocap.cs.cmu.edu/) | subject 35 보행 모션 |
+| [DeepMimic (Peng et al., 2018)](https://arxiv.org/abs/1804.02717) | 위상 기반 참조 모션 추종의 배경 연구 |
+| [Isaac Lab 문서](https://isaac-sim.github.io/IsaacLab/) | 환경 구성과 학습 튜토리얼 |
+
+모션 데이터는 mocap.cs.cmu.edu에서 얻었으며, 이 데이터베이스는 NSF EIA-0196217의 지원으로 만들어졌습니다.
