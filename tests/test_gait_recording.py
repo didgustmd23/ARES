@@ -563,6 +563,48 @@ class CompareFileTest(unittest.TestCase):
         self.assertIn("step 간격", issue)
 
 
+# ---- 비교 도구: 회전 리듬 참고 출력 ----
+
+class TurnRhythmReferenceTest(unittest.TestCase):
+    # 차용값 아래·같음은 '이하', 넘으면 '차용값 초과'다(접지 차이·걸음 간격 SD 각각).
+    def test_below_equal_above(self):
+        gap_limit = compare.GATES["gap_pp"]
+        sd_limit = compare.GATES["step_sd"]
+        cases = (
+            (gap_limit - 1.0, sd_limit - 0.005, ("이하", "이하")),
+            (gap_limit, sd_limit, ("이하", "이하")),
+            (gap_limit + 1.0, sd_limit + 0.005, ("차용값 초과", "차용값 초과")),
+            (gap_limit + 1.0, sd_limit - 0.005, ("차용값 초과", "이하")),
+        )
+        for gap, sd, expected in cases:
+            items = compare.turn_rhythm_reference({"gap_pp": gap, "step_sd": sd})
+            self.assertEqual(len(items), 2)
+            for item, word in zip(items, expected):
+                self.assertTrue(item.endswith(word), item)
+
+    # 값이 없거나 NaN이면 초과·이하가 아니라 측정 불가다.
+    def test_missing_is_unmeasurable(self):
+        for metrics in ({"gap_pp": float("nan"), "step_sd": 0.01}, {"step_sd": None}):
+            items = compare.turn_rhythm_reference(metrics)
+            self.assertEqual(items[0], "gap_pp 측정 불가")
+            self.assertNotIn("초과", items[0])
+            self.assertNotIn("이하", items[0])
+
+    # 차용값을 넘는 거울 대칭 회전(정상 예시)에서도 기존 회전 판정은 그대로 통과다.
+    def test_turn_checks_unchanged_when_reference_exceeded(self):
+        left_turn = {
+            "failures": 0.0, "cmd_wz": 0.3, "wz": 0.31,
+            "stance_L": 0.30, "stance_R": 0.34, "gap_pp": 7.0, "step_sd": 0.03,
+        }
+        right_turn = {
+            "failures": 0.0, "cmd_wz": -0.3, "wz": -0.31,
+            "stance_L": 0.34, "stance_R": 0.30, "gap_pp": 7.0, "step_sd": 0.03,
+        }
+        for metrics in (left_turn, right_turn):
+            self.assertTrue(all("차용값 초과" in item for item in compare.turn_rhythm_reference(metrics)))
+        self.assertTrue(all(compare.turn_checks(left_turn, right_turn).values()))
+
+
 # ---- 비교 도구: 정지 분석 ----
 
 # 걷기·정지 반복 합성 기록이다. stand_rows 목록의 (시작, 끝) 구간이 정지 명령이다.
